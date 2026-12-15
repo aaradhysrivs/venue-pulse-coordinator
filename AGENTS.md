@@ -28,3 +28,10 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Venue queue model and dispatch rules live in `src/lib/crowd/simulation.ts` as pure functions (state in, state out, randomness injected); components never compute stress or waits themselves. Why: one tested source of truth.
+- The live feed is simulated in the browser by `src/hooks/use-crowd-sim.ts`; initial state is deterministic and the timer starts in an effect. Why: server and browser render must match.
+- Dark-only theme: colors are oklch tokens in `src/styles.css` (`success`, `warning`, `destructive`, `primary`, `cobalt`); components use those tokens. Why: single palette to change.
+- Tests for dispatch rules live in `src/test/crowd-simulation.test.ts`.
