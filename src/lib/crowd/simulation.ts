@@ -1,6 +1,8 @@
 export type NodeKind = "gate" | "food" | "support";
 export type NodeStatus = "healthy" | "warning" | "critical";
 export type LogLevel = "info" | "warn" | "critical" | "action";
+export type TelemetrySource = "QR-GATE" | "UPI-POS" | "VOL-APP";
+export type ChaosScenario = "gate_rush" | "lunch_surge" | "rain_shelter" | "upi_lag";
 
 export interface VenueNode {
   id: string;
@@ -44,6 +46,14 @@ export interface LogEntry {
   message: string;
 }
 
+export interface TelemetryPing {
+  id: number;
+  tick: number;
+  source: TelemetrySource;
+  nodeId: string;
+  detail: string;
+}
+
 export interface OpsState {
   tick: number;
   nodes: VenueNode[];
@@ -55,7 +65,9 @@ export interface OpsState {
   pool: number;
   attendance: number;
   revenue: number;
+  revenueLost: number;
   log: LogEntry[];
+  telemetry: TelemetryPing[];
   nextId: number;
 }
 
@@ -69,14 +81,14 @@ export interface Recommendation {
 }
 
 export const MAP_WIDTH = 1000;
-export const MAP_HEIGHT = 620;
+export const MAP_HEIGHT = 580;
 /** A recommendation is raised when a node's Stress Index is above this. */
 export const SURGE_ABOVE = 70;
 export const WARNING_FROM = 40;
-export const LAMBDA_MAX = 20;
+export const LAMBDA_MAX = 24;
 export const MIN_STAFF = 1;
 export const MAX_STAFF = 12;
-export const DIVERT_SHARE = 0.2;
+export const DIVERT_SHARE = 0.25;
 
 const DONOR_MAX_STRESS = 50;
 const TARGET_UTILISATION = 0.85;
@@ -87,7 +99,9 @@ const DISMISS_SNOOZE = 16;
 const MINUTES_PER_TICK = 0.5;
 const START_SECONDS = 18 * 3600 + 30 * 60;
 const AVG_ORDER_INR = 160;
+const BALK_WAIT_THRESHOLD_MIN = 4.0;
 const LOG_LIMIT = 50;
+const TELEMETRY_LIMIT = 18;
 
 export const VENUE_EDGES: ReadonlyArray<readonly [string, string]> = [
   ["gate1", "help"],
@@ -120,13 +134,13 @@ export function createInitialState(): OpsState {
   return {
     tick: 0,
     nodes: [
-      node("gate1", "Gate 1 (Main North)", "gate", 5, 4, 14, 8, 500, 70),
-      node("gate2", "Gate 2 (East VIP/QR)", "gate", 2, 5, 5, 2, 860, 250),
-      node("chai", "Chai & Snacks Hub", "food", 3, 2.5, 6, 9, 170, 190),
-      node("biryani", "Biryani & Rolls Express", "food", 4, 1.5, 9, 38, 200, 480),
-      node("coffee", "Cold Coffee & Shakes", "food", 3, 2, 3, 2, 500, 520),
-      node("help", "Central Help Desk", "support", 5, 1, 2, 1, 500, 300),
-      node("medical", "Medical & Wristband Desk", "support", 3, 0.8, 1.5, 2, 800, 500),
+      node("gate1", "Gate 1 (Main North)", "gate", 5, 4, 14, 8, 500, 68),
+      node("gate2", "Gate 2 (East VIP/QR)", "gate", 2, 5, 5, 2, 850, 235),
+      node("chai", "Chai & Snacks Hub", "food", 3, 2.5, 6, 9, 175, 185),
+      node("biryani", "Biryani & Rolls Express", "food", 4, 1.5, 9, 38, 200, 445),
+      node("coffee", "Cold Coffee & Shakes", "food", 3, 2, 3, 2, 500, 475),
+      node("help", "Central Help Desk", "support", 5, 1, 2, 1, 500, 275),
+      node("medical", "Medical & Wristband Desk", "support", 3, 0.8, 1.5, 2, 800, 455),
     ],
     diversions: [],
     transfers: [],
@@ -134,11 +148,16 @@ export function createInitialState(): OpsState {
     pool: 4,
     attendance: 4280,
     revenue: 48500,
+    revenueLost: 3200,
     log: [
       { id: 2, tick: 0, level: "critical", message: "Surge detected at Biryani & Rolls Express (Stress 81)." },
       { id: 1, tick: 0, level: "info", message: "Telemetry link up: QR gates, UPI terminals and volunteer app reporting." },
     ],
-    nextId: 3,
+    telemetry: [
+      { id: 102, tick: 0, source: "UPI-POS", nodeId: "biryani", detail: "Biryani Stall: 39 UPI orders queued (>6m wait)" },
+      { id: 101, tick: 0, source: "QR-GATE", nodeId: "gate1", detail: "Gate 1: 28 QR passes scanned in last 120s" },
+    ],
+    nextId: 103,
   };
 }
 
@@ -167,6 +186,15 @@ export function arrivalRate(state: Pick<OpsState, "nodes" | "diversions">, node:
 export function waitMinutes(node: VenueNode): number {
   const served = capacity(node);
   return served <= 0 ? 0 : node.queue / served;
+}
+
+/** Estimated INR per minute lost when a food stall wait exceeds attendee patience. */
+export function lostRevenuePerMin(node: VenueNode): number {
+  if (node.kind !== "food") return 0;
+  const wait = waitMinutes(node);
+  if (wait <= BALK_WAIT_THRESHOLD_MIN) return 0;
+  const balkFactor = clamp((wait - BALK_WAIT_THRESHOLD_MIN) / 10, 0.05, 0.55);
+  return Math.round(node.lambda * balkFactor * AVG_ORDER_INR);
 }
 
 /** 0-100: half from how loaded the staff are, half from how long the wait is. */
@@ -213,11 +241,6 @@ function divertPhrase(kind: NodeKind, target: string): string {
   return `route ${share}% of walk-ins to ${target}`;
 }
 
-/**
- * One recommendation per node whose Stress Index is above SURGE_ABOVE: move
- * spare staff from the calmest node (or the standby pool) and divert part of
- * the demand to the calmest node of the same kind.
- */
 export function recommend(state: OpsState): Recommendation[] {
   const stress = new Map(state.nodes.map((node) => [node.id, stressIndex(state, node)]));
   const promised = new Map<string, number>();
@@ -303,6 +326,54 @@ function withLog(state: OpsState, level: LogLevel, message: string): OpsState {
   };
 }
 
+function withTelemetry(state: OpsState, source: TelemetrySource, nodeId: string, detail: string): OpsState {
+  return {
+    ...state,
+    telemetry: [{ id: state.nextId, tick: state.tick, source, nodeId, detail }, ...state.telemetry].slice(
+      0,
+      TELEMETRY_LIMIT,
+    ),
+    nextId: state.nextId + 1,
+  };
+}
+
+/** Direct operator drag-and-drop or map transfer between two nodes (or from standby pool). */
+export function transferStaff(state: OpsState, fromId: string | null, toId: string, count = 1): OpsState {
+  if (fromId === toId || count < 1) return state;
+  const target = state.nodes.find((n) => n.id === toId);
+  if (!target || target.staff >= MAX_STAFF) return state;
+
+  if (fromId === null) {
+    const moved = Math.min(count, state.pool, MAX_STAFF - target.staff);
+    if (moved < 1) return state;
+    const next: OpsState = {
+      ...state,
+      pool: state.pool - moved,
+      nodes: state.nodes.map((n) => (n.id === toId ? { ...n, staff: n.staff + moved } : n)),
+      transfers: [...state.transfers, { id: state.nextId, fromId: null, toId, staff: moved, tick: state.tick }],
+      nextId: state.nextId + 1,
+    };
+    return withLog(next, "action", `Deployed ${moved} standby volunteer to ${target.name}.`);
+  }
+
+  const donor = state.nodes.find((n) => n.id === fromId);
+  if (!donor || donor.staff <= MIN_STAFF) return state;
+  const moved = Math.min(count, donor.staff - MIN_STAFF, MAX_STAFF - target.staff);
+  if (moved < 1) return state;
+
+  const next: OpsState = {
+    ...state,
+    nodes: state.nodes.map((n) => {
+      if (n.id === fromId) return { ...n, staff: n.staff - moved };
+      if (n.id === toId) return { ...n, staff: n.staff + moved };
+      return n;
+    }),
+    transfers: [...state.transfers, { id: state.nextId, fromId, toId, staff: moved, tick: state.tick }],
+    nextId: state.nextId + 1,
+  };
+  return withLog(next, "action", `Reallocated ${moved} staff: ${donor.name} -> ${target.name}.`);
+}
+
 /** Applies the current recommendation for a node: staff move at once, diversion starts. */
 export function approve(state: OpsState, nodeId: string): OpsState {
   const rec = recommend(state).find((r) => r.nodeId === nodeId);
@@ -375,6 +446,132 @@ export function setLambda(state: OpsState, nodeId: string, value: number): OpsSt
   return { ...state, nodes: state.nodes.map((n) => (n.id === nodeId ? { ...n, lambda } : n)) };
 }
 
+/** Attendee claims a live flash voucher, immediately shifting crowd flow toward the target stall. */
+export function claimAttendeeVoucher(state: OpsState, diversionId: number): OpsState {
+  const div = state.diversions.find((d) => d.id === diversionId);
+  if (!div) return state;
+  const source = state.nodes.find((n) => n.id === div.fromId);
+  const target = state.nodes.find((n) => n.id === div.toId);
+  if (!source || !target) return state;
+
+  const next: OpsState = {
+    ...state,
+    nodes: state.nodes.map((n) => {
+      if (n.id === source.id) return { ...n, queue: Math.max(0, n.queue - 3) };
+      if (n.id === target.id) return { ...n, queue: n.queue + 2 };
+      return n;
+    }),
+    revenue: state.revenue + AVG_ORDER_INR * (1 - div.share),
+  };
+  return withTelemetry(
+    withLog(next, "info", `Attendee claimed QR pass: shifted from ${source.name} to ${target.name}.`),
+    "QR-GATE",
+    target.id,
+    `Flash QR redeemed at ${target.name} (+₹${Math.round(AVG_ORDER_INR * (1 - div.share))})`,
+  );
+}
+
+/** Field volunteer submits a zero-hardware crowd report from their phone. */
+export function reportVolunteerSignal(
+  state: OpsState,
+  nodeId: string,
+  signal: "overflow" | "scanner_lag" | "clear",
+): OpsState {
+  const node = state.nodes.find((n) => n.id === nodeId);
+  if (!node) return state;
+
+  let next = state;
+  if (signal === "overflow") {
+    next = {
+      ...state,
+      nodes: state.nodes.map((n) =>
+        n.id === nodeId ? { ...n, queue: n.queue + 16, lambda: clamp(n.lambda + 3, 0, LAMBDA_MAX) } : n,
+      ),
+    };
+    next = withTelemetry(next, "VOL-APP", nodeId, `Volunteer alert: ${node.name} queue past 50m marker`);
+    return withLog(next, "warn", `Volunteer field alert: Queue overflow reported at ${node.name}.`);
+  }
+
+  if (signal === "scanner_lag") {
+    next = {
+      ...state,
+      nodes: state.nodes.map((n) => (n.id === nodeId ? { ...n, mu: Math.max(0.5, Number((n.mu * 0.75).toFixed(2))) } : n)),
+    };
+    next = withTelemetry(next, "VOL-APP", nodeId, `Volunteer alert: QR/UPI terminal lag at ${node.name}`);
+    return withLog(next, "warn", `Volunteer alert: Service throughput dropped at ${node.name}.`);
+  }
+
+  next = {
+    ...state,
+    nodes: state.nodes.map((n) => (n.id === nodeId ? { ...n, queue: Math.max(0, n.queue - 8) } : n)),
+  };
+  next = withTelemetry(next, "VOL-APP", nodeId, `Volunteer cleared bottleneck at ${node.name}`);
+  return withLog(next, "info", `Volunteer reported lane moving smoothly at ${node.name}.`);
+}
+
+/** Injects a live stress-test scenario from the Chaos Simulator dock. */
+export function triggerChaosScenario(state: OpsState, scenario: ChaosScenario): OpsState {
+  if (scenario === "gate_rush") {
+    const next: OpsState = {
+      ...state,
+      nodes: state.nodes.map((n) => (n.id === "gate1" ? { ...n, lambda: 23, queue: n.queue + 42 } : n)),
+    };
+    return withTelemetry(
+      withLog(next, "critical", "CHAOS SIM: Main North Gate arrival surge (+300 attendees incoming)."),
+      "QR-GATE",
+      "gate1",
+      "Gate 1 burst: 68 QR scans/min detected",
+    );
+  }
+
+  if (scenario === "lunch_surge") {
+    const next: OpsState = {
+      ...state,
+      nodes: state.nodes.map((n) => {
+        if (n.id === "biryani") return { ...n, lambda: 15, queue: n.queue + 28 };
+        if (n.id === "chai") return { ...n, lambda: 13, queue: n.queue + 22 };
+        return n;
+      }),
+    };
+    return withTelemetry(
+      withLog(next, "critical", "CHAOS SIM: Peak lunch rush across Biryani & Chai stalls."),
+      "UPI-POS",
+      "biryani",
+      "Food Court UPI spike: 54 orders/min",
+    );
+  }
+
+  if (scenario === "rain_shelter") {
+    const next: OpsState = {
+      ...state,
+      nodes: state.nodes.map((n) => {
+        if (n.id === "help") return { ...n, lambda: 9, queue: n.queue + 24 };
+        if (n.id === "chai") return { ...n, lambda: 12, queue: n.queue + 18 };
+        return n;
+      }),
+    };
+    return withTelemetry(
+      withLog(next, "critical", "CHAOS SIM: Sudden rain shower — crowd converging on covered Help Desk & Chai Hub."),
+      "VOL-APP",
+      "help",
+      "Rain shelter surge at Central Help Desk",
+    );
+  }
+
+  const next: OpsState = {
+    ...state,
+    nodes: state.nodes.map((n) =>
+      n.kind === "food" ? { ...n, mu: Math.max(0.6, Number((n.mu * 0.65).toFixed(2))), queue: n.queue + 12 } : n,
+    ),
+  };
+  return withTelemetry(
+    withLog(next, "warn", "CHAOS SIM: UPI gateway latency — food stall checkout speed dropped by 35%."),
+    "UPI-POS",
+    "coffee",
+    "UPI network lag: avg checkout +28s",
+  );
+}
+
 /** Advances the feed by one reading (half a venue minute). */
 export function step(state: OpsState, rng: () => number): OpsState {
   const tick = state.tick + 1;
@@ -385,6 +582,7 @@ export function step(state: OpsState, rng: () => number): OpsState {
   const flow = { nodes: drifted, diversions: state.diversions };
 
   let attendance = state.attendance;
+  let stepLost = 0;
   const nodes = drifted.map((node) => {
     const rate = arrivalRate(flow, node);
     const arrivals = rate * MINUTES_PER_TICK * (1 + (rng() - 0.5) * 0.6);
@@ -396,7 +594,9 @@ export function step(state: OpsState, rng: () => number): OpsState {
       queue = Math.max(queue, resting * (0.5 + rng()));
     }
     if (node.kind === "gate") attendance += served;
-    return { ...node, queue };
+    const updatedNode = { ...node, queue };
+    stepLost += lostRevenuePerMin(updatedNode) * MINUTES_PER_TICK;
+    return updatedNode;
   });
 
   let revenue = state.revenue;
@@ -420,8 +620,31 @@ export function step(state: OpsState, rng: () => number): OpsState {
     }
   }
 
-  let next: OpsState = { ...state, tick, nodes, diversions, attendance, revenue };
+  let next: OpsState = {
+    ...state,
+    tick,
+    nodes,
+    diversions,
+    attendance,
+    revenue,
+    revenueLost: state.revenueLost + stepLost,
+  };
   for (const message of ended) next = withLog(next, "info", message);
+
+  if (tick % 3 === 0) {
+    const busiest = [...nodes].sort((a, b) => stressIndex(next, b) - stressIndex(next, a))[0];
+    if (busiest) {
+      const src: TelemetrySource =
+        busiest.kind === "gate" ? "QR-GATE" : busiest.kind === "food" ? "UPI-POS" : "VOL-APP";
+      const detail =
+        src === "QR-GATE"
+          ? `${busiest.name}: ${Math.round(arrivalRate(next, busiest))} QR scans/min`
+          : src === "UPI-POS"
+            ? `${busiest.name}: ${Math.round(capacity(busiest))} UPI checkouts/min`
+            : `${busiest.name}: ${Math.round(busiest.queue)} people in queue`;
+      next = withTelemetry(next, src, busiest.id, detail);
+    }
+  }
 
   for (const node of nodes) {
     const previous = state.nodes.find((n) => n.id === node.id);
@@ -442,15 +665,38 @@ export interface Kpis {
   avgWait: number;
   reallocations: number;
   revenue: number;
+  revenueLost: number;
+  burnRatePerMin: number;
 }
 
 export function kpis(state: OpsState): Kpis {
   const queued = state.nodes.reduce((sum, node) => sum + node.queue, 0);
   const weighted = state.nodes.reduce((sum, node) => sum + node.queue * waitMinutes(node), 0);
+  const burnRatePerMin = state.nodes.reduce((sum, node) => sum + lostRevenuePerMin(node), 0);
   return {
     attendance: Math.round(state.attendance),
     avgWait: queued > 0 ? weighted / queued : 0,
     reallocations: state.transfers.reduce((sum, transfer) => sum + transfer.staff, 0),
     revenue: state.revenue,
+    revenueLost: state.revenueLost,
+    burnRatePerMin,
   };
+}
+
+/** Generates a downloadable post-event CSV audit summary. */
+export function exportOpsCsv(state: OpsState): string {
+  const header = "Node ID,Zone Name,Type,Active Staff,Queue Length,Wait (mins),Stress Index,Revenue Burn (INR/min)";
+  const rows = state.nodes.map((n) =>
+    [
+      n.id,
+      `"${n.name}"`,
+      n.kind,
+      n.staff,
+      Math.round(n.queue),
+      waitMinutes(n).toFixed(1),
+      stressIndex(state, n),
+      lostRevenuePerMin(n),
+    ].join(","),
+  );
+  return [header, ...rows].join("\n");
 }
