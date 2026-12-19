@@ -1,20 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
+  AlertCircle,
   ArrowLeft,
   Bookmark,
   CheckCircle2,
   Compass,
   FileBarChart,
+  Megaphone,
   Radio,
   Sparkles,
+  Star,
   Ticket,
+  X,
   Zap,
 } from "lucide-react";
 import { AuthControls } from "@/components/AuthControls";
+import {
+  REPORT_TYPE_META,
+  SEVERITY_META,
+  makeVoucherClaimCode,
+  type CrowdReportType,
+  type EventAnnouncement,
+  type EventFeedback,
+  type EventStatus,
+  type SavedZone,
+  type VoucherClaim,
+} from "@/lib/crowdTypes";
 import { supabase } from "../../lib/supabase";
-
-type EventStatus = "live" | "upcoming" | "ended";
 
 interface EventInfo {
   id: string;
@@ -51,6 +64,13 @@ interface AttendeeMeta {
   roleLabel: string;
 }
 
+const PULSE_TYPES: CrowdReportType[] = [
+  "queue_packed",
+  "needs_water_ac",
+  "moving_fast",
+  "gate_issue",
+];
+
 export const Route = createFileRoute("/attendee/$id")({
   component: () => {
     const { id } = Route.useParams();
@@ -81,11 +101,6 @@ function zoneCrowdInfo(stress: number) {
     badge: "border-emerald-500/30 bg-emerald-500/15 text-emerald-400",
     bar: "bg-emerald-500",
   };
-}
-
-function makeClaimCode(logId: string): string {
-  const cleaned = logId.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
-  return `CP-${(cleaned || "PASS01").slice(0, 6)}`;
 }
 
 function readStringArray(key: string): string[] {
@@ -132,24 +147,45 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
   const [event, setEvent] = useState<EventInfo | null>(null);
   const [zones, setZones] = useState<ZoneRow[]>([]);
   const [vouchers, setVouchers] = useState<LogRow[]>([]);
+  const [announcements, setAnnouncements] = useState<EventAnnouncement[]>([]);
+  const [dismissedAnnouncementIds, setDismissedAnnouncementIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [liveSync, setLiveSync] = useState(false);
 
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [attendee, setAttendee] = useState<AttendeeMeta>({
     fullName: "Guest Attendee",
     organization: null,
     roleLabel: "Guest Pass",
   });
 
+  // Saved zones & voucher claims (cloud for signed-in, localStorage for guests)
   const [savedZoneIds, setSavedZoneIds] = useState<string[]>([]);
-  const [claimedIds, setClaimedIds] = useState<string[]>([]);
+  const [claimedCodes, setClaimedCodes] = useState<Record<string, string>>({});
   const [zoneFilter, setZoneFilter] = useState<"all" | "saved">("all");
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+
+  // Pulse check reporting state
+  const [pulseNotes, setPulseNotes] = useState<Record<string, string>>({});
+  const [cooldowns, setCooldowns] = useState<Record<string, number>>({});
+  const [sendingPulseKey, setSendingPulseKey] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Post-event feedback state
+  const [feedbackRating, setFeedbackRating] = useState(0);
+  const [feedbackComment, setFeedbackComment] = useState("");
+  const [hasExistingFeedback, setHasExistingFeedback] = useState(false);
+  const [feedbackSaving, setFeedbackSaving] = useState(false);
+  const [feedbackStatus, setFeedbackStatus] = useState<string | null>(null);
 
   useEffect(() => {
-    setSavedZoneIds(readStringArray(savedZonesKey));
-    setClaimedIds(readStringArray(claimedVouchersKey));
-  }, [savedZonesKey, claimedVouchersKey]);
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -158,10 +194,12 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
       .then(({ data }) => {
         if (!active) return;
         const u = data.session?.user;
+        setCurrentUserId(u?.id ?? null);
         setAttendee(readAttendeeMeta(u?.user_metadata, u?.email));
       })
       .catch(() => {
         if (active) {
+          setCurrentUserId(null);
           setAttendee(readAttendeeMeta(undefined, undefined));
         }
       });
@@ -171,6 +209,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return;
       const u = session?.user;
+      setCurrentUserId(u?.id ?? null);
       setAttendee(readAttendeeMeta(u?.user_metadata, u?.email));
     });
 
@@ -180,11 +219,12 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
     };
   }, []);
 
+  // Load event, zones, vouchers, and active announcements
   useEffect(() => {
     let active = true;
     async function load() {
       setErrorMsg(null);
-      const [evRes, zRes, lRes] = await Promise.all([
+      const [evRes, zRes, lRes, aRes] = await Promise.all([
         supabase
           .from("events")
           .select("id, title, venue, status, start_time, end_time, expected_attendance")
@@ -197,6 +237,12 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
           .eq("event_id", eventId)
           .eq("action_type", "FLASH_VOUCHER")
           .order("created_at", { ascending: false }),
+        supabase
+          .from("event_announcements")
+          .select("*")
+          .eq("event_id", eventId)
+          .eq("is_active", true)
+          .order("created_at", { ascending: false }),
       ]);
 
       if (!active) return;
@@ -206,6 +252,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
       if (evRes.data) setEvent(evRes.data as EventInfo);
       if (zRes.data) setZones(zRes.data as ZoneRow[]);
       if (lRes.data) setVouchers(lRes.data as LogRow[]);
+      if (!aRes.error && aRes.data) setAnnouncements(aRes.data as EventAnnouncement[]);
       setLoading(false);
     }
     load();
@@ -214,6 +261,79 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
     };
   }, [eventId]);
 
+  // Load cloud-synced watchlist, voucher claims, and prior feedback (or localStorage fallback)
+  useEffect(() => {
+    let active = true;
+
+    async function loadUserState() {
+      if (!currentUserId) {
+        if (!active) return;
+        setSavedZoneIds(readStringArray(savedZonesKey));
+        const guestClaimIds = readStringArray(claimedVouchersKey);
+        const mapped: Record<string, string> = {};
+        for (const id of guestClaimIds) {
+          mapped[id] = makeVoucherClaimCode(id);
+        }
+        setClaimedCodes(mapped);
+        setHasExistingFeedback(false);
+        return;
+      }
+
+      const [savedRes, claimsRes, fbRes] = await Promise.all([
+        supabase
+          .from("attendee_saved_zones")
+          .select("zone_id")
+          .eq("event_id", eventId)
+          .eq("user_id", currentUserId),
+        supabase
+          .from("voucher_claims")
+          .select("dispatch_log_id, claim_code")
+          .eq("event_id", eventId)
+          .eq("user_id", currentUserId),
+        supabase
+          .from("event_feedback")
+          .select("*")
+          .eq("event_id", eventId)
+          .eq("user_id", currentUserId)
+          .maybeSingle(),
+      ]);
+
+      if (!active) return;
+
+      if (!savedRes.error && savedRes.data) {
+        setSavedZoneIds(
+          (savedRes.data as Array<{ zone_id: string }>).map((row) => row.zone_id),
+        );
+      }
+
+      if (!claimsRes.error && claimsRes.data) {
+        const nextCodes: Record<string, string> = {};
+        for (const row of claimsRes.data as Array<{
+          dispatch_log_id: string;
+          claim_code: string;
+        }>) {
+          nextCodes[row.dispatch_log_id] = row.claim_code;
+        }
+        setClaimedCodes(nextCodes);
+      }
+
+      if (!fbRes.error && fbRes.data) {
+        const fb = fbRes.data as EventFeedback;
+        setFeedbackRating(fb.rating);
+        setFeedbackComment(fb.comment ?? "");
+        setHasExistingFeedback(true);
+      } else {
+        setHasExistingFeedback(false);
+      }
+    }
+
+    loadUserState();
+    return () => {
+      active = false;
+    };
+  }, [currentUserId, eventId, savedZonesKey, claimedVouchersKey]);
+
+  // Realtime sync for events, zones, vouchers, announcements, saved zones, and claims
   useEffect(() => {
     const channel = supabase
       .channel(`event-attendee-${eventId}`)
@@ -272,6 +392,89 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
           );
         },
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "event_announcements",
+          filter: `event_id=eq.${eventId}`,
+        },
+        (payload) => {
+          if (payload.eventType === "INSERT") {
+            const row = payload.new as EventAnnouncement;
+            if (!row.is_active) return;
+            setAnnouncements((prev) =>
+              prev.some((a) => a.id === row.id) ? prev : [row, ...prev],
+            );
+          } else if (payload.eventType === "UPDATE") {
+            const row = payload.new as EventAnnouncement;
+            setAnnouncements((prev) =>
+              row.is_active
+                ? prev.some((a) => a.id === row.id)
+                  ? prev.map((a) => (a.id === row.id ? row : a))
+                  : [row, ...prev]
+                : prev.filter((a) => a.id !== row.id),
+            );
+          } else if (payload.eventType === "DELETE") {
+            const deletedId = (payload.old as { id?: string } | null)?.id;
+            if (deletedId) {
+              setAnnouncements((prev) => prev.filter((a) => a.id !== deletedId));
+            }
+          }
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "attendee_saved_zones",
+          filter: `event_id=eq.${eventId}`,
+        },
+        (payload) => {
+          if (!currentUserId) return;
+          if (payload.eventType === "INSERT") {
+            const row = payload.new as SavedZone;
+            if (row.user_id !== currentUserId) return;
+            setSavedZoneIds((prev) =>
+              prev.includes(row.zone_id) ? prev : [...prev, row.zone_id],
+            );
+          } else if (payload.eventType === "DELETE") {
+            // Re-fetch user's saved zones instead of assuming payload.old.zone_id is populated.
+            void supabase
+              .from("attendee_saved_zones")
+              .select("zone_id")
+              .eq("event_id", eventId)
+              .eq("user_id", currentUserId)
+              .then(({ data, error }) => {
+                if (!error && data) {
+                  setSavedZoneIds(
+                    (data as Array<{ zone_id: string }>).map((r) => r.zone_id),
+                  );
+                }
+              });
+          }
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "voucher_claims",
+          filter: `event_id=eq.${eventId}`,
+        },
+        (payload) => {
+          if (!currentUserId) return;
+          const row = payload.new as VoucherClaim;
+          if (row.user_id !== currentUserId) return;
+          setClaimedCodes((prev) => ({
+            ...prev,
+            [row.dispatch_log_id]: row.claim_code,
+          }));
+        },
+      )
       .subscribe((status) => {
         setLiveSync(status === "SUBSCRIBED");
       });
@@ -280,33 +483,163 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
       setLiveSync(false);
       supabase.removeChannel(channel);
     };
-  }, [eventId]);
+  }, [eventId, currentUserId]);
 
-  const toggleSavedZone = (zoneId: string) => {
-    setSavedZoneIds((prev) => {
-      const next = prev.includes(zoneId)
-        ? prev.filter((id) => id !== zoneId)
-        : [...prev, zoneId];
-      try {
-        window.localStorage.setItem(savedZonesKey, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors
+  const toggleSavedZone = async (zoneId: string) => {
+    setActionMsg(null);
+    const alreadySaved = savedZoneIds.includes(zoneId);
+
+    if (!currentUserId) {
+      setSavedZoneIds((prev) => {
+        const next = alreadySaved
+          ? prev.filter((id) => id !== zoneId)
+          : [...prev, zoneId];
+        try {
+          window.localStorage.setItem(savedZonesKey, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+      return;
+    }
+
+    if (alreadySaved) {
+      setSavedZoneIds((prev) => prev.filter((id) => id !== zoneId));
+      const { error } = await supabase
+        .from("attendee_saved_zones")
+        .delete()
+        .eq("event_id", eventId)
+        .eq("zone_id", zoneId)
+        .eq("user_id", currentUserId);
+      if (error) {
+        setSavedZoneIds((prev) => (prev.includes(zoneId) ? prev : [...prev, zoneId]));
+        setActionMsg(error.message);
       }
-      return next;
-    });
+    } else {
+      setSavedZoneIds((prev) => (prev.includes(zoneId) ? prev : [...prev, zoneId]));
+      const { error } = await supabase.from("attendee_saved_zones").insert({
+        event_id: eventId,
+        zone_id: zoneId,
+        user_id: currentUserId,
+      });
+      if (error && error.code !== "23505") {
+        setSavedZoneIds((prev) => prev.filter((id) => id !== zoneId));
+        setActionMsg(error.message);
+      }
+    }
   };
 
-  const handleClaimVoucher = (logId: string) => {
-    setClaimedIds((prev) => {
-      if (prev.includes(logId)) return prev;
-      const next = [...prev, logId];
-      try {
-        window.localStorage.setItem(claimedVouchersKey, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors
-      }
-      return next;
+  const handleClaimVoucher = async (logId: string) => {
+    if (claimedCodes[logId]) return;
+    setActionMsg(null);
+    const code = makeVoucherClaimCode(logId);
+
+    if (!currentUserId) {
+      setClaimedCodes((prev) => {
+        const next = { ...prev, [logId]: code };
+        try {
+          window.localStorage.setItem(
+            claimedVouchersKey,
+            JSON.stringify(Object.keys(next)),
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+      return;
+    }
+
+    setClaimingId(logId);
+    const { error } = await supabase.from("voucher_claims").insert({
+      event_id: eventId,
+      dispatch_log_id: logId,
+      user_id: currentUserId,
+      claim_code: code,
     });
+    setClaimingId(null);
+
+    if (error && error.code !== "23505") {
+      setActionMsg(error.message);
+      return;
+    }
+
+    setClaimedCodes((prev) => ({ ...prev, [logId]: code }));
+  };
+
+  const handlePulseReport = async (zone: ZoneRow, reportType: CrowdReportType) => {
+    setActionMsg(null);
+
+    if (!currentUserId) {
+      setActionMsg("Login required to submit live pulse checks.");
+      return;
+    }
+
+    const cooldownUntil = cooldowns[zone.id] ?? 0;
+    if (cooldownUntil > Date.now()) return;
+
+    setSendingPulseKey(`${zone.id}:${reportType}`);
+    const note = (pulseNotes[zone.id] ?? "").trim();
+
+    const { error } = await supabase.from("crowd_reports").insert({
+      event_id: eventId,
+      zone_id: zone.id,
+      user_id: currentUserId,
+      reporter_name: attendee.fullName,
+      report_type: reportType,
+      note: note || null,
+      status: "open",
+    });
+
+    setSendingPulseKey(null);
+
+    if (error) {
+      setActionMsg(error.message);
+      return;
+    }
+
+    setCooldowns((prev) => ({ ...prev, [zone.id]: Date.now() + 30_000 }));
+    setPulseNotes((prev) => ({ ...prev, [zone.id]: "" }));
+    setActionMsg(`Pulse check sent for ${zone.name}. Thank you!`);
+  };
+
+  const handleSubmitFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedbackStatus(null);
+    setActionMsg(null);
+
+    if (!currentUserId) {
+      setActionMsg("Login required to submit event feedback.");
+      return;
+    }
+
+    if (feedbackRating < 1 || feedbackRating > 5) {
+      setActionMsg("Select a rating from 1 to 5 stars.");
+      return;
+    }
+
+    setFeedbackSaving(true);
+    const { error } = await supabase.from("event_feedback").upsert(
+      {
+        event_id: eventId,
+        user_id: currentUserId,
+        attendee_name: attendee.fullName,
+        rating: feedbackRating,
+        comment: feedbackComment.trim() || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "event_id,user_id" },
+    );
+    setFeedbackSaving(false);
+
+    if (error) {
+      setActionMsg(error.message);
+      return;
+    }
+
+    setHasExistingFeedback(true);
+    setFeedbackStatus("Feedback saved — thank you for rating this event!");
   };
 
   const sortedZones = useMemo(
@@ -319,6 +652,14 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
   const zoneNames = useMemo(
     () => new Map(zones.map((z) => [z.id, z.name])),
     [zones],
+  );
+
+  const visibleAnnouncements = useMemo(
+    () =>
+      announcements.filter(
+        (a) => a.is_active && !dismissedAnnouncementIds.includes(a.id),
+      ),
+    [announcements, dismissedAnnouncementIds],
   );
 
   const visibleZones = useMemo(
@@ -430,50 +771,190 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
           </div>
         </header>
 
-        {errorMsg && (
-          <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
-            {errorMsg}
+        {/* #10 Live Organizer Broadcast Banners */}
+        {visibleAnnouncements.length > 0 && (
+          <div className="space-y-2">
+            {visibleAnnouncements.map((item) => {
+              const meta = SEVERITY_META[item.severity] ?? SEVERITY_META.info;
+              return (
+                <div
+                  key={item.id}
+                  className={`rounded-xl border p-3.5 flex items-start justify-between gap-3 ${meta.card}`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Megaphone className="w-4 h-4 shrink-0 mt-0.5 text-white" />
+                    <div className="space-y-1 min-w-0">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded border text-[10px] font-mono uppercase ${meta.badge}`}
+                      >
+                        {meta.label} Broadcast
+                      </span>
+                      <p className="text-sm text-white">{item.message}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss announcement"
+                    onClick={() =>
+                      setDismissedAnnouncementIds((prev) =>
+                        prev.includes(item.id) ? prev : [...prev, item.id],
+                      )
+                    }
+                    className="p-1 rounded hover:bg-white/10 text-zinc-300 hover:text-white shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
-        {/* Ended Event Recap State */}
+        {!currentUserId && (
+          <p className="text-[11px] text-zinc-400 text-center">
+            Viewing as guest —{" "}
+            <a href="/login" className="text-[#8B5CF6] hover:underline font-medium">
+              Login to sync across devices
+            </a>{" "}
+            and send pulse checks or event feedback.
+          </p>
+        )}
+
+        {errorMsg && (
+          <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {actionMsg && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 p-3 text-xs text-zinc-100">
+            <span>{actionMsg}</span>
+            {!currentUserId && (
+              <a
+                href="/login"
+                className="shrink-0 px-2.5 py-1 rounded bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-medium"
+              >
+                Login
+              </a>
+            )}
+          </div>
+        )}
+
+        {/* Ended Event Recap + #9 Post-Event Feedback */}
         {event.status === "ended" && (
-          <section className="bg-[#141417] border border-emerald-500/30 rounded-xl p-5 space-y-4">
-            <div className="flex items-center gap-2 text-xs font-mono uppercase text-emerald-400">
-              <CheckCircle2 className="w-4 h-4" /> Thanks for attending!
-            </div>
-            <p className="text-sm text-zinc-200 leading-relaxed">
-              {event.title} has wrapped up. Here is a quick snapshot from your companion pass.
-            </p>
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
-                <p className="text-[10px] font-mono uppercase text-zinc-400">Zones Tracked</p>
-                <p className="text-xl font-semibold mt-1">{zones.length}</p>
+          <section className="bg-[#141417] border border-emerald-500/30 rounded-xl p-5 space-y-5">
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-xs font-mono uppercase text-emerald-400">
+                <CheckCircle2 className="w-4 h-4" /> Thanks for attending!
               </div>
-              <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
-                <p className="text-[10px] font-mono uppercase text-zinc-400">Flash Vouchers</p>
-                <p className="text-xl font-semibold mt-1 text-amber-300">{vouchers.length}</p>
-              </div>
-              <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
-                <p className="text-[10px] font-mono uppercase text-zinc-400">Saved Spots</p>
-                <p className="text-xl font-semibold mt-1 text-[#C4B5FD]">{savedZones.length}</p>
-              </div>
-            </div>
-            {savedZones.length > 0 && (
-              <div className="space-y-1.5">
-                <p className="text-[11px] font-mono uppercase text-zinc-400">Your Saved Spots</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {savedZones.map((z) => (
-                    <span
-                      key={z.id}
-                      className="px-2.5 py-1 rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-xs text-white"
-                    >
-                      {z.name}
-                    </span>
-                  ))}
+              <p className="text-sm text-zinc-200 leading-relaxed">
+                {event.title} has wrapped up. Here is a quick snapshot from your companion pass.
+              </p>
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
+                  <p className="text-[10px] font-mono uppercase text-zinc-400">Zones Tracked</p>
+                  <p className="text-xl font-semibold mt-1">{zones.length}</p>
+                </div>
+                <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
+                  <p className="text-[10px] font-mono uppercase text-zinc-400">Flash Vouchers</p>
+                  <p className="text-xl font-semibold mt-1 text-amber-300">{vouchers.length}</p>
+                </div>
+                <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
+                  <p className="text-[10px] font-mono uppercase text-zinc-400">Saved Spots</p>
+                  <p className="text-xl font-semibold mt-1 text-[#C4B5FD]">{savedZones.length}</p>
                 </div>
               </div>
-            )}
+              {savedZones.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-mono uppercase text-zinc-400">Your Saved Spots</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {savedZones.map((z) => (
+                      <span
+                        key={z.id}
+                        className="px-2.5 py-1 rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-xs text-white"
+                      >
+                        {z.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* #9 Star Rating & Feedback */}
+            <div className="border-t border-[#26262B] pt-4 space-y-3">
+              <h2 className="text-sm font-mono uppercase tracking-wider text-zinc-200 flex items-center gap-2">
+                <Star className="w-4 h-4 text-amber-400" /> Rate Your Experience
+              </h2>
+
+              {!currentUserId ? (
+                <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3 flex items-center justify-between gap-2 text-xs text-zinc-300">
+                  <span>Login to submit your star rating and comment.</span>
+                  <a
+                    href="/login"
+                    className="px-3 py-1 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-medium shrink-0"
+                  >
+                    Login
+                  </a>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmitFeedback} className="space-y-3">
+                  <div className="flex items-center gap-1.5">
+                    {[1, 2, 3, 4, 5].map((value) => {
+                      const active = value <= feedbackRating;
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          onClick={() => setFeedbackRating(value)}
+                          aria-label={`Rate ${value} star${value === 1 ? "" : "s"}`}
+                          className="p-1 rounded hover:bg-[#0D0D0F] transition"
+                        >
+                          <Star
+                            className={`w-6 h-6 ${
+                              active ? "text-amber-400" : "text-zinc-600"
+                            }`}
+                            fill={active ? "currentColor" : "none"}
+                          />
+                        </button>
+                      );
+                    })}
+                    {feedbackRating > 0 && (
+                      <span className="ml-2 text-xs font-mono text-zinc-300">
+                        {feedbackRating} / 5
+                      </span>
+                    )}
+                  </div>
+
+                  <textarea
+                    rows={3}
+                    value={feedbackComment}
+                    onChange={(e) => setFeedbackComment(e.target.value)}
+                    placeholder="Share what went smoothly or what could be improved..."
+                    className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="submit"
+                      disabled={feedbackSaving || feedbackRating < 1}
+                      className="px-4 py-2 rounded-lg bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-50 text-xs font-medium transition"
+                    >
+                      {feedbackSaving
+                        ? "Saving..."
+                        : hasExistingFeedback
+                          ? "Update Feedback"
+                          : "Submit Feedback"}
+                    </button>
+                    {feedbackStatus && (
+                      <span className="text-xs text-emerald-400">{feedbackStatus}</span>
+                    )}
+                  </div>
+                </form>
+              )}
+            </div>
+
             <a
               href={`/events/${event.id}/report`}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#26262B] bg-[#0D0D0F] hover:border-[#8B5CF6] text-xs font-medium text-zinc-100 transition"
@@ -516,8 +997,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
           ) : (
             <div className="space-y-2.5">
               {vouchers.map((voucher) => {
-                const isClaimed = claimedIds.includes(voucher.id);
-                const code = makeClaimCode(voucher.id);
+                const claimedCode = claimedCodes[voucher.id];
                 const originZone = voucher.zone_id ? zoneNames.get(voucher.zone_id) : undefined;
                 return (
                   <div
@@ -536,22 +1016,24 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                       </p>
                     </div>
 
-                    {isClaimed ? (
+                    {claimedCode ? (
                       <div className="shrink-0 rounded-lg border border-emerald-500/40 bg-[#0D0D0F] px-3 py-2 text-center">
                         <p className="text-[9px] font-mono uppercase text-emerald-400">
                           Claimed Pass
                         </p>
                         <p className="text-sm font-mono font-bold tracking-widest text-white">
-                          {code}
+                          {claimedCode}
                         </p>
                       </div>
                     ) : (
                       <button
                         type="button"
+                        disabled={claimingId === voucher.id}
                         onClick={() => handleClaimVoucher(voucher.id)}
-                        className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#0D0D0F] text-xs font-semibold transition"
+                        className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-[#0D0D0F] text-xs font-semibold transition"
                       >
-                        <Ticket className="w-3.5 h-3.5" /> Claim Pass
+                        <Ticket className="w-3.5 h-3.5" />
+                        {claimingId === voucher.id ? "Claiming..." : "Claim Pass"}
                       </button>
                     )}
                   </div>
@@ -561,7 +1043,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
           )}
         </section>
 
-        {/* "Go Here Now" Smart Zone Recommendations */}
+        {/* "Go Here Now" Smart Zone Recommendations + #8 Pulse Check Reporting */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-mono uppercase tracking-wider text-zinc-200 flex items-center gap-2">
@@ -605,6 +1087,10 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                 const crowd = zoneCrowdInfo(zone.stress_index);
                 const isFastest = calmestZone?.id === zone.id && event.status !== "ended";
                 const isSaved = savedZoneIds.includes(zone.id);
+                const cooldownLeft = Math.max(
+                  0,
+                  Math.ceil(((cooldowns[zone.id] ?? 0) - nowMs) / 1000),
+                );
 
                 return (
                   <div
@@ -660,6 +1146,47 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                       </span>
                       <span className="font-mono text-zinc-300">{crowd.waitEstimate}</span>
                     </div>
+
+                    {event.status !== "ended" && (
+                      <div className="pt-2 border-t border-[#26262B] space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-mono uppercase text-zinc-500">
+                            Pulse Check
+                          </span>
+                          {cooldownLeft > 0 && (
+                            <span className="text-[10px] font-mono text-amber-300">
+                              Cooldown: {cooldownLeft}s
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          value={pulseNotes[zone.id] ?? ""}
+                          onChange={(e) =>
+                            setPulseNotes((prev) => ({ ...prev, [zone.id]: e.target.value }))
+                          }
+                          placeholder="Optional short note (e.g. near counter 2)..."
+                          className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          {PULSE_TYPES.map((type) => {
+                            const meta = REPORT_TYPE_META[type];
+                            const sending = sendingPulseKey === `${zone.id}:${type}`;
+                            return (
+                              <button
+                                key={type}
+                                type="button"
+                                disabled={cooldownLeft > 0 || sending}
+                                onClick={() => handlePulseReport(zone, type)}
+                                className={`px-2.5 py-1 rounded-full border text-[11px] font-medium disabled:opacity-40 disabled:cursor-not-allowed transition ${meta.badge}`}
+                              >
+                                {sending ? "Sending..." : meta.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

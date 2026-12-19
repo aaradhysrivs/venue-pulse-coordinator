@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   Activity,
   AlertCircle,
@@ -9,16 +9,29 @@ import {
   Copy,
   FileBarChart,
   IndianRupee,
+  Lock,
+  Megaphone,
+  MessageSquareWarning,
   Minus,
   Plus,
   Radio,
   Ticket,
+  Trash2,
   Users,
 } from "lucide-react";
 import { AuthControls } from "@/components/AuthControls";
+import {
+  REPORT_TYPE_META,
+  SEVERITY_META,
+  deleteEventWithDependents,
+  type AnnouncementSeverity,
+  type CrowdReport,
+  type CrowdReportStatus,
+  type EventAnnouncement,
+  type EventStatus,
+} from "@/lib/crowdTypes";
 import { supabase } from "../../../lib/supabase";
 
-type EventStatus = "live" | "upcoming" | "ended";
 type DbZoneType = "gate" | "food" | "stage" | "helpdesk" | "expo" | "merch";
 type ZoneType = DbZoneType | "custom";
 
@@ -94,15 +107,23 @@ export const Route = createFileRoute("/events/$id/")({
 });
 
 function EventCommandPage({ eventId }: { eventId: string }) {
+  const navigate = useNavigate();
   const [event, setEvent] = useState<EventInfo | null>(null);
   const [zones, setZones] = useState<ZoneRow[]>([]);
   const [logs, setLogs] = useState<LogRow[]>([]);
+  const [reports, setReports] = useState<CrowdReport[]>([]);
+  const [announcements, setAnnouncements] = useState<EventAnnouncement[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [liveSync, setLiveSync] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [userRole, setUserRole] = useState<"organizer" | "attendee">("organizer");
+
+  // Broadcast composer state
+  const [broadcastMsg, setBroadcastMsg] = useState("");
+  const [broadcastSeverity, setBroadcastSeverity] = useState<AnnouncementSeverity>("info");
 
   // Transfer bar state
   const [fromZoneId, setFromZoneId] = useState("");
@@ -119,13 +140,24 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     let active = true;
     async function load() {
       setErrorMsg(null);
-      const [evRes, zRes, lRes] = await Promise.all([
+      const [evRes, zRes, lRes, rRes, aRes] = await Promise.all([
         supabase.from("events").select("*").eq("id", eventId).maybeSingle(),
         supabase.from("zones").select("*").eq("event_id", eventId).order("name"),
         supabase
           .from("dispatch_logs")
           .select("*")
           .eq("event_id", eventId)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("crowd_reports")
+          .select("*")
+          .eq("event_id", eventId)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("event_announcements")
+          .select("*")
+          .eq("event_id", eventId)
+          .eq("is_active", true)
           .order("created_at", { ascending: false }),
       ]);
 
@@ -135,16 +167,18 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       if (err) setErrorMsg(err.message);
 
       if (evRes.data) setEvent(evRes.data as EventInfo);
-     if (zRes.data) {
-     const list = zRes.data as ZoneRow[];
-     setZones(list);
-     const [first, second] = list;
-     if (first && second) {
-       setFromZoneId(first.id);
-       setToZoneId(second.id);
-     }
-   }
+      if (zRes.data) {
+        const list = zRes.data as ZoneRow[];
+        setZones(list);
+        const [first, second] = list;
+        if (first && second) {
+          setFromZoneId(first.id);
+          setToZoneId(second.id);
+        }
+      }
       if (lRes.data) setLogs(lRes.data as LogRow[]);
+      if (!rRes.error && rRes.data) setReports(rRes.data as CrowdReport[]);
+      if (!aRes.error && aRes.data) setAnnouncements(aRes.data as EventAnnouncement[]);
       setLoading(false);
     }
     load();
@@ -210,6 +244,63 @@ function EventCommandPage({ eventId }: { eventId: string }) {
           );
         },
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "crowd_reports",
+          filter: `event_id=eq.${eventId}`,
+        },
+        (payload) => {
+          if (payload.eventType === "INSERT") {
+            const row = payload.new as CrowdReport;
+            setReports((prev) =>
+              prev.some((r) => r.id === row.id) ? prev : [row, ...prev],
+            );
+          } else if (payload.eventType === "UPDATE") {
+            const row = payload.new as CrowdReport;
+            setReports((prev) => prev.map((r) => (r.id === row.id ? row : r)));
+          } else if (payload.eventType === "DELETE") {
+            const deletedId = (payload.old as { id?: string } | null)?.id;
+            if (deletedId) {
+              setReports((prev) => prev.filter((r) => r.id !== deletedId));
+            }
+          }
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "event_announcements",
+          filter: `event_id=eq.${eventId}`,
+        },
+        (payload) => {
+          if (payload.eventType === "INSERT") {
+            const row = payload.new as EventAnnouncement;
+            if (!row.is_active) return;
+            setAnnouncements((prev) =>
+              prev.some((a) => a.id === row.id) ? prev : [row, ...prev],
+            );
+          } else if (payload.eventType === "UPDATE") {
+            const row = payload.new as EventAnnouncement;
+            setAnnouncements((prev) =>
+              row.is_active
+                ? prev.some((a) => a.id === row.id)
+                  ? prev.map((a) => (a.id === row.id ? row : a))
+                  : [row, ...prev]
+                : prev.filter((a) => a.id !== row.id),
+            );
+          } else if (payload.eventType === "DELETE") {
+            const deletedId = (payload.old as { id?: string } | null)?.id;
+            if (deletedId) {
+              setAnnouncements((prev) => prev.filter((a) => a.id !== deletedId));
+            }
+          }
+        },
+      )
       .subscribe((status) => {
         setLiveSync(status === "SUBSCRIBED");
       });
@@ -222,10 +313,15 @@ function EventCommandPage({ eventId }: { eventId: string }) {
 
   useEffect(() => {
     let active = true;
+    const readRole = (metadata: Record<string, unknown> | undefined) =>
+      metadata?.["role"] === "attendee" ? "attendee" : "organizer";
+
     supabase.auth
       .getSession()
       .then(({ data }) => {
-        if (active) setIsAuthenticated(Boolean(data.session));
+        if (!active) return;
+        setIsAuthenticated(Boolean(data.session));
+        setUserRole(readRole(data.session?.user?.user_metadata));
       })
       .catch(() => {
         if (active) setIsAuthenticated(false);
@@ -234,7 +330,9 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (active) setIsAuthenticated(Boolean(session));
+      if (!active) return;
+      setIsAuthenticated(Boolean(session));
+      setUserRole(readRole(session?.user?.user_metadata));
     });
 
     return () => {
@@ -243,14 +341,14 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     };
   }, []);
 
-  const requireSession = async (): Promise<boolean> => {
+  const requireSession = async () => {
     const { data } = await supabase.auth.getSession();
     if (!data.session) {
       setIsAuthenticated(false);
       setErrorMsg("Sign in required to create or edit events.");
-      return false;
+      return null;
     }
-    return true;
+    return data.session;
   };
 
   const kpis = useMemo(() => {
@@ -271,6 +369,14 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     [zones],
   );
 
+  const openReportsCount = useMemo(
+    () => reports.filter((r) => r.status === "open").length,
+    [reports],
+  );
+
+  const isEnded = event?.status === "ended";
+  const isOrganizer = userRole === "organizer";
+
   const handleCopyCode = async () => {
     if (!event) return;
     try {
@@ -284,7 +390,12 @@ function EventCommandPage({ eventId }: { eventId: string }) {
 
   const handleStatusChange = async (next: EventStatus) => {
     if (!event || event.status === next) return;
+    if (event.status === "ended") {
+      setErrorMsg("Ended events cannot be reopened.");
+      return;
+    }
     if (!(await requireSession())) return;
+
     setErrorMsg(null);
     setBusyId("status");
     const { error } = await supabase
@@ -301,10 +412,14 @@ function EventCommandPage({ eventId }: { eventId: string }) {
   };
 
   const handleEndEvent = async () => {
-    if (!event || event.status === "ended") return;
+    if (!event) return;
+    if (event.status === "ended") {
+      setErrorMsg("Ended events cannot be reopened.");
+      return;
+    }
     if (!(await requireSession())) return;
     const confirmed = window.confirm(
-      `End "${event.title}"? This will mark the event as ended.`,
+      `End "${event.title}"? Once ended, the event is permanently locked and cannot be reopened.`,
     );
     if (!confirmed) return;
 
@@ -319,8 +434,34 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       setErrorMsg(error.message);
     } else {
       setEvent({ ...event, status: "ended" });
+      setShowAddZone(false);
     }
     setBusyId(null);
+  };
+
+  const handleDeleteEvent = async () => {
+    if (!event) return;
+    if (event.status === "live") {
+      setErrorMsg("Live events cannot be deleted — end the event first.");
+      return;
+    }
+    if (!(await requireSession())) return;
+    const confirmed = window.confirm(
+      `Delete "${event.title}" permanently? This removes its zones, logs, and attendee activity.`,
+    );
+    if (!confirmed) return;
+
+    setErrorMsg(null);
+    setBusyId("delete-event");
+    const { error } = await deleteEventWithDependents(event.id);
+    setBusyId(null);
+
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
+
+    await navigate({ to: "/events", replace: true });
   };
 
   const pushLog = async (
@@ -354,6 +495,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
   };
 
   const handleAdjustStaff = async (zone: ZoneRow, delta: number) => {
+    if (isEnded) return;
     const nextStaff = Math.max(0, zone.staff_count + delta);
     if (nextStaff === zone.staff_count) return;
     if (!(await requireSession())) return;
@@ -392,6 +534,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
   };
 
   const handleFlashVoucher = async (zone: ZoneRow) => {
+    if (isEnded) return;
     if (!(await requireSession())) return;
     setErrorMsg(null);
     setBusyId(zone.id);
@@ -424,6 +567,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
   };
 
   const handleTransfer = async () => {
+    if (isEnded) return;
     const source = zones.find((z) => z.id === fromZoneId);
     const target = zones.find((z) => z.id === toZoneId);
     if (!source || !target || source.id === target.id) return;
@@ -481,6 +625,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
 
   const handleAddZone = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isEnded) return;
     const baseName = newZoneName.trim();
     const customLabel = newCustomLabel.trim();
 
@@ -535,6 +680,78 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       setNewZoneType("expo");
       setNewZoneStaff("3");
       setShowAddZone(false);
+    }
+    setBusyId(null);
+  };
+
+  const handleReportStatus = async (reportId: string, nextStatus: CrowdReportStatus) => {
+    if (!(await requireSession())) return;
+    setErrorMsg(null);
+    setBusyId(`report-${reportId}`);
+    const { error } = await supabase
+      .from("crowd_reports")
+      .update({ status: nextStatus })
+      .eq("id", reportId);
+
+    if (error) {
+      setErrorMsg(error.message);
+    } else {
+      setReports((prev) =>
+        prev.map((r) => (r.id === reportId ? { ...r, status: nextStatus } : r)),
+      );
+    }
+    setBusyId(null);
+  };
+
+  const handlePublishAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isEnded) return;
+    const trimmed = broadcastMsg.trim();
+    if (!trimmed) return;
+
+    const session = await requireSession();
+    if (!session) return;
+
+    setErrorMsg(null);
+    setBusyId("broadcast");
+    const { data, error } = await supabase
+      .from("event_announcements")
+      .insert({
+        event_id: eventId,
+        created_by: session.user.id,
+        message: trimmed.slice(0, 280),
+        severity: broadcastSeverity,
+        is_active: true,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      setErrorMsg(error.message);
+    } else if (data) {
+      const row = data as EventAnnouncement;
+      setAnnouncements((prev) =>
+        prev.some((a) => a.id === row.id) ? prev : [row, ...prev],
+      );
+      setBroadcastMsg("");
+      setBroadcastSeverity("info");
+    }
+    setBusyId(null);
+  };
+
+  const handleUnpinAnnouncement = async (announcementId: string) => {
+    if (!(await requireSession())) return;
+    setErrorMsg(null);
+    setBusyId(`unpin-${announcementId}`);
+    const { error } = await supabase
+      .from("event_announcements")
+      .update({ is_active: false })
+      .eq("id", announcementId);
+
+    if (error) {
+      setErrorMsg(error.message);
+    } else {
+      setAnnouncements((prev) => prev.filter((a) => a.id !== announcementId));
     }
     setBusyId(null);
   };
@@ -605,37 +822,40 @@ function EventCommandPage({ eventId }: { eventId: string }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-lg border border-[#26262B] bg-[#0D0D0F] p-0.5">
-                {(["upcoming", "live", "ended"] as EventStatus[]).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    disabled={busyId === "status" || busyId === "end-event"}
-                    onClick={() => handleStatusChange(st)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-mono uppercase transition ${
-                      event.status === st
-                        ? "bg-[#8B5CF6] text-white"
-                        : "text-zinc-400 hover:text-white"
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
-              </div>
-              {event.status === "ended" ? (
-                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-500/30 bg-zinc-500/15 text-xs font-mono uppercase text-zinc-300">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Ended
+              {isEnded ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-500/40 bg-zinc-500/15 text-xs font-mono uppercase text-zinc-200 select-none">
+                  <Lock className="w-3.5 h-3.5 text-zinc-400" /> Ended — Locked
                 </span>
               ) : (
-                <button
-                  type="button"
-                  disabled={busyId === "end-event" || busyId === "status"}
-                  onClick={handleEndEvent}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 disabled:opacity-50 text-xs font-medium text-red-300 transition"
-                >
-                  {busyId === "end-event" ? "Ending..." : "End Event"}
-                </button>
+                <>
+                  <div className="inline-flex rounded-lg border border-[#26262B] bg-[#0D0D0F] p-0.5">
+                    {(["upcoming", "live"] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        disabled={busyId === "status" || busyId === "end-event"}
+                        onClick={() => handleStatusChange(st)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-mono uppercase transition ${
+                          event.status === st
+                            ? "bg-[#8B5CF6] text-white"
+                            : "text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyId === "end-event" || busyId === "status"}
+                    onClick={handleEndEvent}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 disabled:opacity-50 text-xs font-medium text-red-300 transition"
+                  >
+                    {busyId === "end-event" ? "Ending..." : "End Event"}
+                  </button>
+                </>
               )}
+
               <a
                 href={`/attendee/${event.id}`}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#26262B] bg-[#0D0D0F] hover:border-emerald-500/50 text-xs font-medium text-emerald-300 transition"
@@ -648,6 +868,24 @@ function EventCommandPage({ eventId }: { eventId: string }) {
               >
                 <FileBarChart className="w-4 h-4 text-[#8B5CF6]" /> View Review Report
               </a>
+
+              {isOrganizer && (
+                <button
+                  type="button"
+                  disabled={event.status === "live" || busyId === "delete-event"}
+                  onClick={handleDeleteEvent}
+                  title={
+                    event.status === "live"
+                      ? "Live events cannot be deleted — end the event first"
+                      : "Delete event"
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#26262B] bg-[#0D0D0F] text-zinc-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-[#26262B] disabled:hover:bg-[#0D0D0F] disabled:hover:text-zinc-400 text-xs font-medium transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {busyId === "delete-event" ? "Deleting..." : "Delete"}
+                </button>
+              )}
+
               <AuthControls />
             </div>
           </div>
@@ -684,6 +922,16 @@ function EventCommandPage({ eventId }: { eventId: string }) {
           </div>
         </header>
 
+        {isEnded && (
+          <div className="flex items-center gap-2 rounded-lg border border-zinc-500/30 bg-zinc-500/10 p-3 text-xs text-zinc-300">
+            <Lock className="w-4 h-4 shrink-0 text-zinc-400" />
+            <span>
+              This event has ended and is permanently locked (read-only). You can still view the
+              Review Report, preview Attendee View, or delete the event.
+            </span>
+          </div>
+        )}
+
         {isAuthenticated === false && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
             <span className="inline-flex items-center gap-2">
@@ -694,7 +942,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
               href="/login"
               className="px-3 py-1 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-medium transition"
             >
-              Sign In
+              Login
             </a>
           </div>
         )}
@@ -707,22 +955,103 @@ function EventCommandPage({ eventId }: { eventId: string }) {
         )}
 
         <main className="grid grid-cols-1 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] gap-6">
-          {/* Left: Zones & Staff Reallocation */}
+          {/* Left: Broadcast, Zones & Staff Reallocation */}
           <section className="space-y-4">
+            {/* #10 Broadcast to Attendees */}
+            <div className="bg-[#141417] border border-[#26262B] rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-mono uppercase tracking-widest text-zinc-300 flex items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-[#8B5CF6]" /> Broadcast to Attendees
+                </h2>
+                <span className="text-[11px] font-mono text-zinc-500">
+                  {announcements.length} active
+                </span>
+              </div>
+
+              {!isEnded && (
+                <form onSubmit={handlePublishAnnouncement} className="space-y-2.5">
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      maxLength={280}
+                      value={broadcastMsg}
+                      onChange={(e) => setBroadcastMsg(e.target.value)}
+                      placeholder="Send a live pinned banner to all attendees (max 280 chars)..."
+                      className="flex-1 bg-[#0D0D0F] border border-[#26262B] rounded-md px-3 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                    />
+                    <select
+                      value={broadcastSeverity}
+                      onChange={(e) =>
+                        setBroadcastSeverity(e.target.value as AnnouncementSeverity)
+                      }
+                      className="bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                    >
+                      <option value="info">Info</option>
+                      <option value="warning">Warning</option>
+                      <option value="urgent">Urgent</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={busyId === "broadcast" || !broadcastMsg.trim()}
+                      className="px-3.5 py-2 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-50 text-xs font-medium transition shrink-0"
+                    >
+                      {busyId === "broadcast" ? "Sending..." : "Pin Live"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {announcements.length > 0 ? (
+                <div className="space-y-2">
+                  {announcements.map((item) => {
+                    const meta = SEVERITY_META[item.severity] ?? SEVERITY_META.info;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`rounded-lg border px-3 py-2.5 flex items-start justify-between gap-3 ${meta.card}`}
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded border text-[10px] font-mono uppercase ${meta.badge}`}
+                          >
+                            {meta.label}
+                          </span>
+                          <p className="text-xs text-white">{item.message}</p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyId === `unpin-${item.id}`}
+                          onClick={() => handleUnpinAnnouncement(item.id)}
+                          className="shrink-0 px-2.5 py-1 rounded-md border border-[#26262B] bg-[#0D0D0F] hover:border-zinc-500 text-[11px] text-zinc-300 transition"
+                        >
+                          Unpin
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-zinc-500">
+                  No active banners pinned right now.
+                </p>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-mono uppercase tracking-widest text-zinc-300">
                 Live Zones ({zones.length})
               </h2>
               <button
                 type="button"
+                disabled={isEnded}
                 onClick={() => setShowAddZone((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#26262B] bg-[#141417] hover:border-zinc-500 text-xs text-zinc-200 transition"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#26262B] bg-[#141417] hover:border-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed text-xs text-zinc-200 transition"
               >
                 <Plus className="w-3.5 h-3.5" /> Add Zone
               </button>
             </div>
 
-            {showAddZone && (
+            {showAddZone && !isEnded && (
               <form
                 onSubmit={handleAddZone}
                 className="bg-[#141417] border border-[#26262B] rounded-xl p-4 space-y-3"
@@ -824,9 +1153,10 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                   <ArrowRightLeft className="w-3.5 h-3.5 text-[#8B5CF6]" /> TRANSFER 1:
                 </span>
                 <select
+                  disabled={isEnded}
                   value={fromZoneId}
                   onChange={(e) => setFromZoneId(e.target.value)}
-                  className="flex-1 bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-1.5 text-xs"
+                  className="flex-1 bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-1.5 text-xs disabled:opacity-50"
                 >
                   {zones.map((z) => (
                     <option key={z.id} value={z.id}>
@@ -836,9 +1166,10 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                 </select>
                 <span className="text-xs text-zinc-500 text-center">to</span>
                 <select
+                  disabled={isEnded}
                   value={toZoneId}
                   onChange={(e) => setToZoneId(e.target.value)}
-                  className="flex-1 bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-1.5 text-xs"
+                  className="flex-1 bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-1.5 text-xs disabled:opacity-50"
                 >
                   {zones.map((z) => (
                     <option key={z.id} value={z.id}>
@@ -848,9 +1179,9 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                 </select>
                 <button
                   type="button"
-                  disabled={busyId === "transfer" || fromZoneId === toZoneId}
+                  disabled={isEnded || busyId === "transfer" || fromZoneId === toZoneId}
                   onClick={handleTransfer}
-                  className="px-3.5 py-1.5 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-50 text-xs font-medium transition shrink-0"
+                  className="px-3.5 py-1.5 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium transition shrink-0"
                 >
                   Move Staff
                 </button>
@@ -895,7 +1226,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                         <div className="inline-flex items-center gap-2 bg-[#0D0D0F] border border-[#26262B] rounded-lg px-2 py-1">
                           <button
                             type="button"
-                            disabled={busyId === z.id || z.staff_count === 0}
+                            disabled={isEnded || busyId === z.id || z.staff_count === 0}
                             onClick={() => handleAdjustStaff(z, -1)}
                             aria-label={`Remove staff from ${z.name}`}
                             className="p-1 rounded hover:bg-zinc-800 disabled:opacity-40"
@@ -907,7 +1238,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                           </span>
                           <button
                             type="button"
-                            disabled={busyId === z.id}
+                            disabled={isEnded || busyId === z.id}
                             onClick={() => handleAdjustStaff(z, 1)}
                             aria-label={`Add staff to ${z.name}`}
                             className="p-1 rounded hover:bg-zinc-800 disabled:opacity-40"
@@ -918,9 +1249,9 @@ function EventCommandPage({ eventId }: { eventId: string }) {
 
                         <button
                           type="button"
-                          disabled={busyId === z.id}
+                          disabled={isEnded || busyId === z.id}
                           onClick={() => handleFlashVoucher(z)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 text-xs transition"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs transition"
                         >
                           <Ticket className="w-3.5 h-3.5" /> Flash Voucher
                         </button>
@@ -932,54 +1263,134 @@ function EventCommandPage({ eventId }: { eventId: string }) {
             )}
           </section>
 
-          {/* Right: Dispatch Audit Log */}
-          <aside className="bg-[#141417] border border-[#26262B] rounded-xl p-4 space-y-3 h-fit">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-mono uppercase tracking-widest text-zinc-300">
-                Ops Audit Log
-              </h2>
-              <span className="text-xs font-mono text-zinc-500">{logs.length} events</span>
-            </div>
-            <p className="text-[11px] text-zinc-500">
-              Revenue figures on dispatches and vouchers use estimated demo values for testing reports.
-            </p>
-            <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
-              {logs.length === 0 ? (
-                <p className="text-xs text-zinc-500 py-6 text-center">
-                  No dispatches yet. Adjust zone staff or trigger a flash voucher to log an action.
-                </p>
-              ) : (
-                logs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="bg-[#0D0D0F] border border-[#26262B] rounded-lg p-3 space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
-                          log.action_type === "FLASH_VOUCHER"
-                            ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
-                            : "border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[#C4B5FD]"
-                        }`}
+          {/* Right: Pulse Checks + Dispatch Audit Log */}
+          <aside className="space-y-4">
+            {/* #8 Live Attendee Pulse Checks */}
+            <div className="bg-[#141417] border border-[#26262B] rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-mono uppercase tracking-widest text-zinc-300 flex items-center gap-2">
+                  <MessageSquareWarning className="w-4 h-4 text-amber-400" /> Pulse Checks
+                </h2>
+                <span className="px-2 py-0.5 rounded-full border border-amber-500/30 bg-amber-500/15 text-[10px] font-mono text-amber-300">
+                  {openReportsCount} open
+                </span>
+              </div>
+
+              <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
+                {reports.length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-4 text-center">
+                    No attendee pulse checks yet. Reports from /attendee appear live here.
+                  </p>
+                ) : (
+                  reports.map((rep) => {
+                    const meta = REPORT_TYPE_META[rep.report_type];
+                    const zoneName = zoneNames.get(rep.zone_id) ?? "Zone";
+                    return (
+                      <div
+                        key={rep.id}
+                        className="bg-[#0D0D0F] border border-[#26262B] rounded-lg p-3 space-y-2"
                       >
-                        {log.action_type}
-                      </span>
-                      {Number(log.recovered_revenue_inr) > 0 && (
-                        <span className="text-[11px] font-mono text-emerald-400">
-                          +₹{Number(log.recovered_revenue_inr).toLocaleString("en-IN")}
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${meta.badge}`}
+                          >
+                            {meta.label}
+                          </span>
+                          <span className="text-[10px] font-mono uppercase text-zinc-500">
+                            {rep.status}
+                          </span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-medium text-white">
+                            {zoneName}{" "}
+                            <span className="font-normal text-zinc-400">
+                              · {rep.reporter_name || "Attendee"}
+                            </span>
+                          </p>
+                          {rep.note && <p className="text-xs text-zinc-300">{rep.note}</p>}
+                          <p className="text-[10px] font-mono text-zinc-500">
+                            {new Date(rep.created_at).toLocaleTimeString()}
+                          </p>
+                        </div>
+
+                        {rep.status !== "resolved" && (
+                          <div className="flex gap-1.5 pt-0.5">
+                            {rep.status === "open" && (
+                              <button
+                                type="button"
+                                disabled={busyId === `report-${rep.id}`}
+                                onClick={() => handleReportStatus(rep.id, "acknowledged")}
+                                className="px-2.5 py-1 rounded border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-[10px] font-mono uppercase text-amber-300 transition"
+                              >
+                                Acknowledge
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busyId === `report-${rep.id}`}
+                              onClick={() => handleReportStatus(rep.id, "resolved")}
+                              className="px-2.5 py-1 rounded border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-[10px] font-mono uppercase text-emerald-300 transition"
+                            >
+                              Resolve
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Dispatch Audit Log */}
+            <div className="bg-[#141417] border border-[#26262B] rounded-xl p-4 space-y-3 h-fit">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-mono uppercase tracking-widest text-zinc-300">
+                  Ops Audit Log
+                </h2>
+                <span className="text-xs font-mono text-zinc-500">{logs.length} events</span>
+              </div>
+              <p className="text-[11px] text-zinc-500">
+                Revenue figures on dispatches and vouchers use estimated demo values for testing reports.
+              </p>
+              <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                {logs.length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-6 text-center">
+                    No dispatches yet. Adjust zone staff or trigger a flash voucher to log an action.
+                  </p>
+                ) : (
+                  logs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="bg-[#0D0D0F] border border-[#26262B] rounded-lg p-3 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
+                            log.action_type === "FLASH_VOUCHER"
+                              ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                              : "border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[#C4B5FD]"
+                          }`}
+                        >
+                          {log.action_type}
                         </span>
-                      )}
+                        {Number(log.recovered_revenue_inr) > 0 && (
+                          <span className="text-[11px] font-mono text-emerald-400">
+                            +₹{Number(log.recovered_revenue_inr).toLocaleString("en-IN")}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-zinc-300">
+                        {log.details ??
+                          (log.zone_id ? zoneNames.get(log.zone_id) ?? "Zone update" : "Ops update")}
+                      </p>
+                      <p className="text-[10px] font-mono text-zinc-500">
+                        {new Date(log.created_at).toLocaleTimeString()}
+                      </p>
                     </div>
-                    <p className="text-xs text-zinc-300">
-                      {log.details ??
-                        (log.zone_id ? zoneNames.get(log.zone_id) ?? "Zone update" : "Ops update")}
-                    </p>
-                    <p className="text-[10px] font-mono text-zinc-500">
-                      {new Date(log.created_at).toLocaleTimeString()}
-                    </p>
-                  </div>
-                ))
-              )}
+                  ))
+                )}
+              </div>
             </div>
           </aside>
         </main>

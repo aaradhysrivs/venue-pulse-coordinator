@@ -1,7 +1,18 @@
 import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { Plus, Radio, Calendar, CheckCircle2, ArrowRight, FileBarChart, Compass } from "lucide-react";
+import {
+  AlertCircle,
+  Plus,
+  Radio,
+  Calendar,
+  CheckCircle2,
+  ArrowRight,
+  FileBarChart,
+  Compass,
+  Trash2,
+} from "lucide-react";
 import { AuthControls } from "@/components/AuthControls";
+import { deleteEventWithDependents } from "@/lib/crowdTypes";
 import { supabase } from "../../lib/supabase";
 
 type EventStatus = "live" | "upcoming" | "ended";
@@ -26,6 +37,8 @@ function EventsPage() {
   const [filter, setFilter] = useState<"all" | EventStatus>("all");
   const [loading, setLoading] = useState(true);
   const [role, setRole] = useState<UserRole>("organizer");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -64,6 +77,30 @@ function EventsPage() {
       subscription.unsubscribe();
     };
   }, []);
+
+  const handleDeleteEvent = async (ev: EventItem) => {
+    if (ev.status === "live") {
+      setErrorMsg("Live events cannot be deleted — end the event first.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Delete "${ev.title}" permanently? This removes its zones, logs, and attendee activity.`,
+    );
+    if (!confirmed) return;
+
+    setErrorMsg(null);
+    setDeletingId(ev.id);
+    const { error } = await deleteEventWithDependents(ev.id);
+    setDeletingId(null);
+
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
+
+    setEvents((prev) => prev.filter((item) => item.id !== ev.id));
+  };
 
   const filtered = filter === "all" ? events : events.filter((e) => e.status === filter);
   const isAttendee = role === "attendee";
@@ -109,6 +146,13 @@ function EventsPage() {
                 bookmark your favorite spots, and view past event recaps.
               </p>
             </div>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
           </div>
         )}
 
@@ -183,30 +227,53 @@ function EventsPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <a
-                      href={targetHref}
-                      className="w-full inline-flex items-center justify-center gap-2 bg-[#0D0D0F] hover:bg-[#1E1E24] border border-[#26262B] text-sm font-medium py-2 rounded-lg transition"
-                    >
-                      {isAttendee ? (
-                        ev.status === "ended" ? (
+                    <div className="flex gap-2">
+                      <a
+                        href={targetHref}
+                        className="flex-1 inline-flex items-center justify-center gap-2 bg-[#0D0D0F] hover:bg-[#1E1E24] border border-[#26262B] text-sm font-medium py-2 rounded-lg transition"
+                      >
+                        {isAttendee ? (
+                          ev.status === "ended" ? (
+                            <>
+                              <CheckCircle2 className="w-4 h-4 text-emerald-400" /> View Event Recap
+                            </>
+                          ) : (
+                            <>
+                              <Compass className="w-4 h-4 text-emerald-400" /> Open Live Companion
+                            </>
+                          )
+                        ) : ev.status === "ended" ? (
                           <>
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400" /> View Event Recap
+                            <FileBarChart className="w-4 h-4 text-[#8B5CF6]" /> View Review Report
                           </>
                         ) : (
                           <>
-                            <Compass className="w-4 h-4 text-emerald-400" /> Open Live Companion
+                            Open Command Center <ArrowRight className="w-4 h-4" />
                           </>
-                        )
-                      ) : ev.status === "ended" ? (
-                        <>
-                          <FileBarChart className="w-4 h-4 text-[#8B5CF6]" /> View Review Report
-                        </>
-                      ) : (
-                        <>
-                          Open Command Center <ArrowRight className="w-4 h-4" />
-                        </>
+                        )}
+                      </a>
+
+                      {!isAttendee && (
+                        <button
+                          type="button"
+                          disabled={ev.status === "live" || deletingId === ev.id}
+                          onClick={() => handleDeleteEvent(ev)}
+                          title={
+                            ev.status === "live"
+                              ? "Live events cannot be deleted — end the event first"
+                              : `Delete ${ev.title}`
+                          }
+                          aria-label={
+                            ev.status === "live"
+                              ? "Live events cannot be deleted"
+                              : `Delete ${ev.title}`
+                          }
+                          className="shrink-0 inline-flex items-center justify-center px-3 py-2 rounded-lg border border-[#26262B] bg-[#0D0D0F] text-zinc-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-[#26262B] disabled:hover:bg-[#0D0D0F] disabled:hover:text-zinc-400 transition"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       )}
-                    </a>
+                    </div>
 
                     {isAttendee && ev.status === "ended" && (
                       <a

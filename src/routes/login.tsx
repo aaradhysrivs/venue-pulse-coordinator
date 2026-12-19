@@ -58,6 +58,7 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
   const [activeEmail, setActiveEmail] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
+  const [demoAttendeeLoading, setDemoAttendeeLoading] = useState(false);
   const [signOutLoading, setSignOutLoading] = useState(false);
   const [joinLoading, setJoinLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -234,6 +235,51 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
       );
     } finally {
       setDemoLoading(false);
+    }
+  };
+
+  const handleDemoAttendeeLogin = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setDemoAttendeeLoading(true);
+
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: "attendee@example.com",
+        password: "CrowdPulse123",
+      });
+
+      if (error) {
+        const msg = error.message.toLowerCase();
+        if (
+          msg.includes("invalid login credentials") ||
+          error.code === "invalid_credentials"
+        ) {
+          setErrorMsg(
+            `Demo attendee login failed (${error.message}). Create and auto-confirm attendee@example.com in Supabase Auth (password: CrowdPulse123) and set user_metadata role to "attendee", then try again.`,
+          );
+        } else {
+          setErrorMsg(`Demo attendee login failed: ${error.message}`);
+        }
+        return;
+      }
+
+      if (!data.session) {
+        setErrorMsg(
+          'Demo attendee login did not return a session. Confirm attendee@example.com is auto-confirmed in Supabase Auth with role: "attendee" metadata.',
+        );
+        return;
+      }
+
+      window.location.href = "/events";
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Demo attendee login failed: ${err.message}`
+          : "Demo attendee login failed due to a network error.",
+      );
+    } finally {
+      setDemoAttendeeLoading(false);
     }
   };
 
@@ -646,7 +692,7 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
 
           <button
             type="submit"
-            disabled={authLoading || demoLoading || passwordsMismatch}
+            disabled={authLoading || demoLoading || demoAttendeeLoading || passwordsMismatch}
             className="w-full bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-60 text-white font-medium py-2.5 rounded-lg text-sm flex items-center justify-center gap-2 transition"
           >
             {authLoading
@@ -660,14 +706,24 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
           </button>
 
           {authMode === "login" && (
-            <button
-              type="button"
-              disabled={authLoading || demoLoading}
-              onClick={handleDemoLogin}
-              className="w-full border border-[#26262B] bg-[#0D0D0F] hover:border-[#8B5CF6] disabled:opacity-60 text-zinc-200 font-medium py-2.5 rounded-lg text-sm flex items-center justify-center gap-2 transition"
-            >
-              {demoLoading ? "Logging in as Demo Organizer..." : "Try Demo Organizer"}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={authLoading || demoLoading || demoAttendeeLoading}
+                onClick={handleDemoLogin}
+                className="w-full border border-[#26262B] bg-[#0D0D0F] hover:border-[#8B5CF6] disabled:opacity-60 text-zinc-200 font-medium py-2.5 rounded-lg text-sm flex items-center justify-center gap-2 transition"
+              >
+                {demoLoading ? "Logging in as Demo Organizer..." : "Try Demo Organizer"}
+              </button>
+              <button
+                type="button"
+                disabled={authLoading || demoLoading || demoAttendeeLoading}
+                onClick={handleDemoAttendeeLogin}
+                className="w-full border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-60 text-emerald-300 font-medium py-2.5 rounded-lg text-sm flex items-center justify-center gap-2 transition"
+              >
+                {demoAttendeeLoading ? "Logging in as Demo Attendee..." : "Try Demo Attendee"}
+              </button>
+            </div>
           )}
         </form>
 

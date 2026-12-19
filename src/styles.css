@@ -199,7 +199,8 @@
   }
 
   tr,
-  .audit-log-row {
+  .audit-log-row,
+  .feedback-row {
     break-inside: avoid;
     page-break-inside: avoid;
   }
