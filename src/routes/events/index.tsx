@@ -1,0 +1,146 @@
+import { useEffect, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { Plus, Radio, Calendar, CheckCircle2, ArrowRight, FileBarChart } from "lucide-react";
+import { supabase } from "../../lib/supabase";
+
+type EventStatus = "live" | "upcoming" | "ended";
+
+interface EventItem {
+  id: string;
+  title: string;
+  venue: string;
+  status: EventStatus;
+  start_time: string;
+  expected_attendance: number;
+  volunteer_join_code: string;
+}
+
+export const Route = createFileRoute("/events/")({
+  component: EventsPage,
+});
+
+function EventsPage() {
+  const [events, setEvents] = useState<EventItem[]>([]);
+  const [filter, setFilter] = useState<"all" | EventStatus>("all");
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function loadEvents() {
+      const { data, error } = await supabase
+        .from("events")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (!error && data) setEvents(data as EventItem[]);
+      setLoading(false);
+    }
+    loadEvents();
+  }, []);
+
+  const filtered = filter === "all" ? events : events.filter((e) => e.status === filter);
+
+  const badgeStyles: Record<EventStatus, string> = {
+    live: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+    upcoming: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+    ended: "bg-zinc-500/15 text-zinc-400 border-zinc-500/30",
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0D0D0F] text-white p-6 md:p-10">
+      <div className="max-w-6xl mx-auto space-y-8">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-mono tracking-widest text-[#8B5CF6] uppercase">
+              CrowdPulse // Events Hub
+            </p>
+            <h1 className="text-3xl font-semibold tracking-tight mt-1">Active & Upcoming Events</h1>
+          </div>
+          <a
+            href="/events/new"
+            className="inline-flex items-center justify-center gap-2 bg-[#8B5CF6] hover:bg-[#7C3AED] text-white px-4 py-2.5 rounded-lg text-sm font-medium transition"
+          >
+            <Plus className="w-4 h-4" /> Register Event
+          </a>
+        </div>
+
+        <div className="flex gap-2 flex-wrap">
+          {(["all", "live", "upcoming", "ended"] as const).map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setFilter(tab)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-mono uppercase border transition ${
+                filter === tab
+                  ? "bg-[#8B5CF6]/15 border-[#8B5CF6] text-white"
+                  : "bg-[#141417] border-[#26262B] text-zinc-400 hover:text-white"
+              }`}
+            >
+              {tab === "all" ? "All Events" : tab}
+            </button>
+          ))}
+        </div>
+
+        {loading ? (
+          <p className="text-sm text-zinc-400 font-mono">Loading events...</p>
+        ) : filtered.length === 0 ? (
+          <div className="bg-[#141417] border border-[#26262B] rounded-xl p-10 text-center space-y-3">
+            <p className="text-zinc-300 font-medium">No events found in this view.</p>
+            <p className="text-xs text-zinc-500">
+              Register your first fest or expo to generate a 6-digit volunteer code and QR kit.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filtered.map((ev) => (
+              <div
+                key={ev.id}
+                className="bg-[#141417] border border-[#26262B] rounded-xl p-5 flex flex-col justify-between space-y-5 hover:border-zinc-600 transition"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border ${
+                        badgeStyles[ev.status]
+                      }`}
+                    >
+                      {ev.status === "live" && <Radio className="w-3 h-3 animate-pulse" />}
+                      {ev.status === "upcoming" && <Calendar className="w-3 h-3" />}
+                      {ev.status === "ended" && <CheckCircle2 className="w-3 h-3" />}
+                      {ev.status}
+                    </span>
+                    <span className="text-xs font-mono text-zinc-400">
+                      CODE: <strong className="text-white">{ev.volunteer_join_code}</strong>
+                    </span>
+                  </div>
+
+                  <div>
+                    <h2 className="text-lg font-semibold leading-snug">{ev.title}</h2>
+                    <p className="text-xs text-zinc-400 mt-0.5">{ev.venue}</p>
+                  </div>
+
+                  <div className="text-xs font-mono text-zinc-500">
+                    {new Date(ev.start_time).toLocaleString()} • ~{ev.expected_attendance} attendees
+                  </div>
+                </div>
+
+                <a
+                  href={ev.status === "ended" ? `/events/${ev.id}/report` : `/events/${ev.id}`}
+                  className="w-full inline-flex items-center justify-center gap-2 bg-[#0D0D0F] hover:bg-[#1E1E24] border border-[#26262B] text-sm font-medium py-2 rounded-lg transition"
+                >
+                  {ev.status === "ended" ? (
+                    <>
+                      <FileBarChart className="w-4 h-4 text-[#8B5CF6]" /> View Review Report
+                    </>
+                  ) : (
+                    <>
+                      Open Command Center <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

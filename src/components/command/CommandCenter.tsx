@@ -1,9 +1,10 @@
 import { AnimatePresence, MotionConfig } from "framer-motion";
-import { ArrowLeftRight, IndianRupee, Map as MapIcon, Pause, Play, Timer, Users } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { ArrowLeftRight, IndianRupee, LogOut, Map as MapIcon, Pause, Play, Timer, Users } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useCrowdSim } from "@/hooks/use-crowd-sim";
 import { formatClock, formatInr, kpis, recommend, stressIndex } from "@/lib/crowd/simulation";
+import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { DispatchPanel, LiveLog } from "./DispatchPanel";
 import { Inspector } from "./Inspector";
@@ -13,7 +14,51 @@ import { VenueMap } from "./VenueMap";
 export function CommandCenter() {
   const { state, running, toggle, approve, dismiss, adjustStaff, setLambda } = useCrowdSim();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [transferSourceId, setTransferSourceId] = useState<string | "pool" | null>(null);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        if (mounted) setUserEmail(data.user?.email ?? null);
+      })
+      .catch(() => {
+        if (mounted) setUserEmail(null);
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUserEmail(session?.user?.email ?? null);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    setUserEmail(null);
+  };
+
+  const handleTransferStaff = (fromId: string | null, toId: string, count = 1) => {
+    if (fromId === toId) return;
+    if (fromId) adjustStaff(fromId, -count);
+    adjustStaff(toId, count);
+  };
+
+  const handleCompleteTransfer = (targetId: string) => {
+    if (transferSourceId && transferSourceId !== targetId) {
+      const fromId = transferSourceId === "pool" ? null : transferSourceId;
+      handleTransferStaff(fromId, targetId, 1);
+    }
+    setTransferSourceId(null);
+  };
 
   const stress = useMemo(
     () => new Map(state.nodes.map((node) => [node.id, stressIndex(state, node)])),
@@ -56,6 +101,35 @@ export function CommandCenter() {
               <Button variant="outline" size="icon" onClick={toggle} aria-label={running ? "Pause live feed" : "Resume live feed"}>
                 {running ? <Pause /> : <Play />}
               </Button>
+              <a
+                href="/events"
+                className="inline-flex items-center rounded-lg border border-[#26262B] bg-[#141417] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-500"
+              >
+                Events
+              </a>
+              {userEmail ? (
+                <div className="inline-flex items-center gap-2 rounded-lg border border-[#26262B] bg-[#141417] px-2.5 py-1 text-xs">
+                  <span className="max-w-[140px] truncate text-zinc-300" title={userEmail}>
+                    {userEmail}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    aria-label="Sign out"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-white"
+                  >
+                    <LogOut className="size-3.5" />
+                    Sign Out
+                  </button>
+                </div>
+              ) : (
+                <a
+                  href="/login"
+                  className="inline-flex items-center rounded-lg bg-[#8B5CF6] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#7C3AED]"
+                >
+                  Sign In
+                </a>
+              )}
               <Button
                 variant={phoneOpen ? "default" : "outline"}
                 onClick={() => setPhoneOpen((open) => !open)}
@@ -86,12 +160,21 @@ export function CommandCenter() {
                 <li className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-destructive" /> Surge 71+</li>
               </ul>
             </div>
-            <VenueMap state={state} stress={stress} selectedId={selectedId} onSelect={setSelectedId} />
+            <VenueMap
+              state={state}
+              stress={stress}
+              selectedId={selectedId}
+              transferSourceId={transferSourceId}
+              onSelect={setSelectedId}
+              onStartTransfer={setTransferSourceId}
+              onCompleteTransfer={handleCompleteTransfer}
+            />
             <Inspector
               state={state}
               stress={stress}
               selectedId={selectedId}
               onAdjustStaff={adjustStaff}
+              onTransferStaff={handleTransferStaff}
               onLambda={setLambda}
             />
           </section>
