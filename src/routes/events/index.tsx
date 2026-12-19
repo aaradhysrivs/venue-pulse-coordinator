@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { Plus, Radio, Calendar, CheckCircle2, ArrowRight, FileBarChart } from "lucide-react";
+import { Plus, Radio, Calendar, CheckCircle2, ArrowRight, FileBarChart, Compass } from "lucide-react";
+import { AuthControls } from "@/components/AuthControls";
 import { supabase } from "../../lib/supabase";
 
 type EventStatus = "live" | "upcoming" | "ended";
+type UserRole = "organizer" | "attendee";
 
 interface EventItem {
   id: string;
@@ -23,21 +25,48 @@ function EventsPage() {
   const [events, setEvents] = useState<EventItem[]>([]);
   const [filter, setFilter] = useState<"all" | EventStatus>("all");
   const [loading, setLoading] = useState(true);
+  const [role, setRole] = useState<UserRole>("organizer");
 
   useEffect(() => {
+    let active = true;
+
+    const readRole = (metadata: Record<string, unknown> | undefined): UserRole =>
+      metadata?.["role"] === "attendee" ? "attendee" : "organizer";
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (active) setRole(readRole(data.session?.user?.user_metadata));
+      })
+      .catch(() => {
+        if (active) setRole("organizer");
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) setRole(readRole(session?.user?.user_metadata));
+    });
+
     async function loadEvents() {
       const { data, error } = await supabase
         .from("events")
         .select("*")
         .order("created_at", { ascending: false });
 
-      if (!error && data) setEvents(data as EventItem[]);
-      setLoading(false);
+      if (active && !error && data) setEvents(data as EventItem[]);
+      if (active) setLoading(false);
     }
     loadEvents();
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   const filtered = filter === "all" ? events : events.filter((e) => e.status === filter);
+  const isAttendee = role === "attendee";
 
   const badgeStyles: Record<EventStatus, string> = {
     live: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
@@ -51,17 +80,37 @@ function EventsPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <p className="text-xs font-mono tracking-widest text-[#8B5CF6] uppercase">
-              CrowdPulse // Events Hub
+              {isAttendee ? "CrowdPulse // Live Crowd Companion" : "CrowdPulse // Events Hub"}
             </p>
-            <h1 className="text-3xl font-semibold tracking-tight mt-1">Active & Upcoming Events</h1>
+            <h1 className="text-3xl font-semibold tracking-tight mt-1">
+              {isAttendee ? "Explore Live Events" : "Active & Upcoming Events"}
+            </h1>
           </div>
-          <a
-            href="/events/new"
-            className="inline-flex items-center justify-center gap-2 bg-[#8B5CF6] hover:bg-[#7C3AED] text-white px-4 py-2.5 rounded-lg text-sm font-medium transition"
-          >
-            <Plus className="w-4 h-4" /> Register Event
-          </a>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!isAttendee && (
+              <a
+                href="/events/new"
+                className="inline-flex items-center justify-center gap-2 bg-[#8B5CF6] hover:bg-[#7C3AED] text-white px-4 py-2.5 rounded-lg text-sm font-medium transition"
+              >
+                <Plus className="w-4 h-4" /> Register Event
+              </a>
+            )}
+            <AuthControls />
+          </div>
         </div>
+
+        {isAttendee && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex items-start gap-3">
+            <Compass className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-white">Live Crowd Companion</p>
+              <p className="text-xs text-zinc-300">
+                Open any event below to find the shortest queues, claim live flash vouchers,
+                bookmark your favorite spots, and view past event recaps.
+              </p>
+            </div>
+          </div>
+        )}
 
         <div className="flex gap-2 flex-wrap">
           {(["all", "live", "upcoming", "ended"] as const).map((tab) => (
@@ -85,59 +134,92 @@ function EventsPage() {
           <div className="bg-[#141417] border border-[#26262B] rounded-xl p-10 text-center space-y-3">
             <p className="text-zinc-300 font-medium">No events found in this view.</p>
             <p className="text-xs text-zinc-500">
-              Register your first fest or expo to generate a 6-digit volunteer code and QR kit.
+              {isAttendee
+                ? "Check back soon for live events and crowd guidance."
+                : "Register your first fest or expo to generate a 6-digit volunteer code and QR kit."}
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filtered.map((ev) => (
-              <div
-                key={ev.id}
-                className="bg-[#141417] border border-[#26262B] rounded-xl p-5 flex flex-col justify-between space-y-5 hover:border-zinc-600 transition"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border ${
-                        badgeStyles[ev.status]
-                      }`}
+            {filtered.map((ev) => {
+              const targetHref = isAttendee
+                ? `/attendee/${ev.id}`
+                : ev.status === "ended"
+                  ? `/events/${ev.id}/report`
+                  : `/events/${ev.id}`;
+
+              return (
+                <div
+                  key={ev.id}
+                  className="bg-[#141417] border border-[#26262B] rounded-xl p-5 flex flex-col justify-between space-y-5 hover:border-zinc-600 transition"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border ${
+                          badgeStyles[ev.status]
+                        }`}
+                      >
+                        {ev.status === "live" && <Radio className="w-3 h-3 animate-pulse" />}
+                        {ev.status === "upcoming" && <Calendar className="w-3 h-3" />}
+                        {ev.status === "ended" && <CheckCircle2 className="w-3 h-3" />}
+                        {ev.status}
+                      </span>
+                      {!isAttendee && (
+                        <span className="text-xs font-mono text-zinc-400">
+                          CODE: <strong className="text-white">{ev.volunteer_join_code}</strong>
+                        </span>
+                      )}
+                    </div>
+
+                    <div>
+                      <h2 className="text-lg font-semibold leading-snug">{ev.title}</h2>
+                      <p className="text-xs text-zinc-400 mt-0.5">{ev.venue}</p>
+                    </div>
+
+                    <div className="text-xs font-mono text-zinc-500">
+                      {new Date(ev.start_time).toLocaleString()} • ~{ev.expected_attendance} attendees
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <a
+                      href={targetHref}
+                      className="w-full inline-flex items-center justify-center gap-2 bg-[#0D0D0F] hover:bg-[#1E1E24] border border-[#26262B] text-sm font-medium py-2 rounded-lg transition"
                     >
-                      {ev.status === "live" && <Radio className="w-3 h-3 animate-pulse" />}
-                      {ev.status === "upcoming" && <Calendar className="w-3 h-3" />}
-                      {ev.status === "ended" && <CheckCircle2 className="w-3 h-3" />}
-                      {ev.status}
-                    </span>
-                    <span className="text-xs font-mono text-zinc-400">
-                      CODE: <strong className="text-white">{ev.volunteer_join_code}</strong>
-                    </span>
-                  </div>
+                      {isAttendee ? (
+                        ev.status === "ended" ? (
+                          <>
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400" /> View Event Recap
+                          </>
+                        ) : (
+                          <>
+                            <Compass className="w-4 h-4 text-emerald-400" /> Open Live Companion
+                          </>
+                        )
+                      ) : ev.status === "ended" ? (
+                        <>
+                          <FileBarChart className="w-4 h-4 text-[#8B5CF6]" /> View Review Report
+                        </>
+                      ) : (
+                        <>
+                          Open Command Center <ArrowRight className="w-4 h-4" />
+                        </>
+                      )}
+                    </a>
 
-                  <div>
-                    <h2 className="text-lg font-semibold leading-snug">{ev.title}</h2>
-                    <p className="text-xs text-zinc-400 mt-0.5">{ev.venue}</p>
-                  </div>
-
-                  <div className="text-xs font-mono text-zinc-500">
-                    {new Date(ev.start_time).toLocaleString()} • ~{ev.expected_attendance} attendees
+                    {isAttendee && ev.status === "ended" && (
+                      <a
+                        href={`/events/${ev.id}/report`}
+                        className="w-full inline-flex items-center justify-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
+                      >
+                        <FileBarChart className="w-3.5 h-3.5 text-[#8B5CF6]" /> Full Event Report
+                      </a>
+                    )}
                   </div>
                 </div>
-
-                <a
-                  href={ev.status === "ended" ? `/events/${ev.id}/report` : `/events/${ev.id}`}
-                  className="w-full inline-flex items-center justify-center gap-2 bg-[#0D0D0F] hover:bg-[#1E1E24] border border-[#26262B] text-sm font-medium py-2 rounded-lg transition"
-                >
-                  {ev.status === "ended" ? (
-                    <>
-                      <FileBarChart className="w-4 h-4 text-[#8B5CF6]" /> View Review Report
-                    </>
-                  ) : (
-                    <>
-                      Open Command Center <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
-                </a>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

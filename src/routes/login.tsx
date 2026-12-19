@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   AlertCircle,
-  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   LogOut,
@@ -10,9 +9,10 @@ import {
   Shield,
   Users,
 } from "lucide-react";
+import { signOutFromSupabase } from "@/lib/auth";
 import { supabase } from "../lib/supabase";
 
-type Role = "organizer" | "volunteer" | "attendee";
+type Role = "organizer" | "attendee";
 
 interface MatchedEvent {
   id: string;
@@ -22,18 +22,43 @@ interface MatchedEvent {
   volunteer_join_code: string;
 }
 
+const EVENT_SIZE_OPTIONS = ["< 200", "200–1000", "1000–5000", "5000+"] as const;
+
+const ATTENDEE_INTERESTS = [
+  "Food & Drinks",
+  "Stage / Keynotes",
+  "Expo Booths",
+  "Entry / Registration",
+  "Workshops",
+] as const;
+
 export const Route = createFileRoute("/login")({
   component: () => <AuthPage mode="login" />,
 });
 
 function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
+  const navigate = useNavigate();
   const [authMode, setAuthMode] = useState<"login" | "signup">(mode);
   const [role, setRole] = useState<Role>("organizer");
   const [joinCode, setJoinCode] = useState("");
+
+  // Shared credentials
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
+  // Sign Up profile fields (saved safely in user_metadata)
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [organization, setOrganization] = useState("");
+  const [designation, setDesignation] = useState("");
+  const [eventSize, setEventSize] = useState("");
+  const [interests, setInterests] = useState<string[]>([]);
+
   const [activeEmail, setActiveEmail] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [signOutLoading, setSignOutLoading] = useState(false);
   const [joinLoading, setJoinLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -42,9 +67,9 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
   useEffect(() => {
     let mounted = true;
     supabase.auth
-      .getUser()
+      .getSession()
       .then(({ data }) => {
-        if (mounted) setActiveEmail(data.user?.email ?? null);
+        if (mounted) setActiveEmail(data.session?.user?.email ?? null);
       })
       .catch(() => {
         if (mounted) setActiveEmail(null);
@@ -53,7 +78,7 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      setActiveEmail(session?.user?.email ?? null);
+      if (mounted) setActiveEmail(session?.user?.email ?? null);
     });
 
     return () => {
@@ -62,12 +87,51 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
     };
   }, []);
 
+  const toggleInterest = (area: string) => {
+    setInterests((prev) =>
+      prev.includes(area) ? prev.filter((item) => item !== area) : [...prev, area],
+    );
+  };
+
+  const passwordStrengthHint =
+    password.length === 0
+      ? "Use at least 6 characters (8+ with numbers or symbols recommended)."
+      : password.length < 6
+        ? "Too short — minimum 6 characters."
+        : password.length < 8
+          ? "Fair length — consider 8+ characters."
+          : "Good password length.";
+
+  const passwordsMismatch =
+    authMode === "signup" &&
+    confirmPassword.length > 0 &&
+    password !== confirmPassword;
+
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
-    setAuthLoading(true);
 
+    if (authMode === "signup") {
+      if (!fullName.trim()) {
+        setErrorMsg("Please enter your full name.");
+        return;
+      }
+      if (role === "organizer" && !organization.trim()) {
+        setErrorMsg("Please enter your organization, college, or club name.");
+        return;
+      }
+      if (password.length < 6) {
+        setErrorMsg("Password must be at least 6 characters.");
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMsg("Passwords do not match.");
+        return;
+      }
+    }
+
+    setAuthLoading(true);
     try {
       if (authMode === "login") {
         const { error } = await supabase.auth.signInWithPassword({
@@ -84,10 +148,28 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
           email: email.trim(),
           password,
           options: {
-            data: { role },
+            data: {
+              role,
+              full_name: fullName.trim(),
+              phone: phone.trim() || null,
+              organization: organization.trim() || null,
+              designation: role === "organizer" ? designation.trim() || null : null,
+              event_size: role === "organizer" ? eventSize || null : null,
+              interests: role === "attendee" ? interests : [],
+            },
           },
         });
         if (error) {
+          const isRateLimit =
+            error.status === 429 ||
+            error.code === "over_email_send_rate_limit" ||
+            error.message.toLowerCase().includes("rate limit");
+          if (isRateLimit) {
+            setErrorMsg(
+              "Email sign-up rate limit reached. Please login with an existing account or click Try Demo Organizer.",
+            );
+            return;
+          }
           setErrorMsg(error.message);
           return;
         }
@@ -95,7 +177,7 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
           window.location.href = "/events";
         } else {
           setSuccessMsg(
-            "Account created. Check your inbox to confirm your email before signing in.",
+            "Account created, but email confirmation is required before login. Check your inbox, login with an existing account, or switch to Login and use Try Demo Organizer.",
           );
         }
       }
@@ -103,18 +185,70 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : "Authentication failed. Check your connection and .env keys.",
+          : "Authentication failed. Check your connection and Supabase keys.",
       );
     } finally {
       setAuthLoading(false);
     }
   };
 
+  const handleDemoLogin = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setDemoLoading(true);
+
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: "demo@example.com",
+        password: "CrowdPulse123",
+      });
+
+      if (error) {
+        const msg = error.message.toLowerCase();
+        if (
+          msg.includes("invalid login credentials") ||
+          error.code === "invalid_credentials"
+        ) {
+          setErrorMsg(
+            `Demo organizer login failed (${error.message}). Create and auto-confirm demo@example.com in Supabase Auth (password: CrowdPulse123), then try again.`,
+          );
+        } else {
+          setErrorMsg(`Demo organizer login failed: ${error.message}`);
+        }
+        return;
+      }
+
+      if (!data.session) {
+        setErrorMsg(
+          "Demo organizer login did not return a session. Confirm demo@example.com is auto-confirmed in Supabase Auth and try again.",
+        );
+        return;
+      }
+
+      window.location.href = "/events";
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Demo organizer login failed: ${err.message}`
+          : "Demo organizer login failed due to a network error.",
+      );
+    } finally {
+      setDemoLoading(false);
+    }
+  };
+
   const handleSignOut = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
-    await supabase.auth.signOut();
+    setSignOutLoading(true);
+    const result = await signOutFromSupabase();
+    setSignOutLoading(false);
+    if (result.error) {
+      setErrorMsg(result.error);
+      return;
+    }
     setActiveEmail(null);
+    await navigate({ to: "/login", replace: true });
   };
 
   const handleVolunteerJoin = async (e: React.FormEvent) => {
@@ -163,44 +297,76 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
   };
 
   return (
-    <div className="min-h-screen bg-[#0D0D0F] text-white flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#141417] border border-[#26262B] rounded-xl p-6 space-y-6">
+    <div className="min-h-screen bg-[#0D0D0F] text-white flex items-center justify-center p-4 py-8">
+      <div className="w-full max-w-md bg-[#141417] border border-[#26262B] rounded-xl p-6 space-y-5">
         <div className="space-y-2">
-          <a
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Live Ops
-          </a>
           <p className="text-xs font-mono tracking-widest text-[#8B5CF6] uppercase">
             CrowdPulse // Live Ops
           </p>
           <h1 className="text-2xl font-semibold tracking-tight">
-            {authMode === "login" ? "Sign in to Console" : "Create your account"}
+            {authMode === "login" ? "Login to CrowdPulse" : "Sign Up for CrowdPulse"}
           </h1>
           <p className="text-sm text-zinc-400">
-            Manage live events, join as field staff, or view smart-passes.
+            {authMode === "login"
+              ? "Manage live events, join as field staff, or view attendee passes."
+              : "Create your organizer or attendee account to get started."}
           </p>
+        </div>
+
+        {/* Login | Sign Up Tab Toggle */}
+        <div className="grid grid-cols-2 rounded-lg border border-[#26262B] bg-[#0D0D0F] p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode("login");
+              setErrorMsg(null);
+              setSuccessMsg(null);
+            }}
+            className={`py-1.5 rounded-md text-xs font-medium transition ${
+              authMode === "login"
+                ? "bg-[#8B5CF6] text-white"
+                : "text-zinc-400 hover:text-white"
+            }`}
+          >
+            Login
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode("signup");
+              setErrorMsg(null);
+              setSuccessMsg(null);
+            }}
+            className={`py-1.5 rounded-md text-xs font-medium transition ${
+              authMode === "signup"
+                ? "bg-[#8B5CF6] text-white"
+                : "text-zinc-400 hover:text-white"
+            }`}
+          >
+            Sign Up
+          </button>
         </div>
 
         {activeEmail && (
           <div className="rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 p-3 space-y-2.5">
             <p className="text-xs text-zinc-200">
-              Signed in as <span className="font-mono text-white">{activeEmail}</span>
+              Logged in as <span className="font-mono text-white">{activeEmail}</span>
             </p>
             <div className="flex gap-2">
               <a
                 href="/events"
                 className="flex-1 text-center px-3 py-1.5 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-xs font-medium text-white transition"
               >
-                Open Events Hub
+                Go to Events
               </a>
               <button
                 type="button"
+                disabled={signOutLoading}
                 onClick={handleSignOut}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#26262B] bg-[#0D0D0F] hover:border-zinc-500 text-xs text-zinc-300 transition"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#26262B] bg-[#0D0D0F] hover:border-zinc-500 disabled:opacity-60 text-xs text-zinc-300 transition"
               >
-                <LogOut className="w-3.5 h-3.5" /> Sign Out
+                <LogOut className="w-3.5 h-3.5" />
+                {signOutLoading ? "Signing out..." : "Sign Out"}
               </button>
             </div>
           </div>
@@ -233,10 +399,10 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
             </p>
             <div className="flex gap-2">
               <a
-                href="/"
+                href={`/events/${joinedEvent.id}`}
                 className="flex-1 text-center px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white transition"
               >
-                Open Live Ops
+                Open Command Center
               </a>
               <a
                 href="/events"
@@ -283,70 +449,230 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
 
         <form onSubmit={handleAuth} className="space-y-4">
           {authMode === "signup" && (
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setRole("organizer")}
-                className={`flex items-center justify-center gap-2 py-2 rounded-lg border text-xs font-medium transition ${
-                  role === "organizer"
-                    ? "bg-[#8B5CF6]/15 border-[#8B5CF6] text-white"
-                    : "bg-[#0D0D0F] border-[#26262B] text-zinc-400"
-                }`}
-              >
-                <Shield className="w-3.5 h-3.5" /> Organizer
-              </button>
-              <button
-                type="button"
-                onClick={() => setRole("attendee")}
-                className={`flex items-center justify-center gap-2 py-2 rounded-lg border text-xs font-medium transition ${
-                  role === "attendee"
-                    ? "bg-[#8B5CF6]/15 border-[#8B5CF6] text-white"
-                    : "bg-[#0D0D0F] border-[#26262B] text-zinc-400"
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" /> Attendee
-              </button>
-            </div>
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRole("organizer")}
+                  className={`flex items-center justify-center gap-2 py-2 rounded-lg border text-xs font-medium transition ${
+                    role === "organizer"
+                      ? "bg-[#8B5CF6]/15 border-[#8B5CF6] text-white"
+                      : "bg-[#0D0D0F] border-[#26262B] text-zinc-400"
+                  }`}
+                >
+                  <Shield className="w-3.5 h-3.5" /> Organizer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRole("attendee")}
+                  className={`flex items-center justify-center gap-2 py-2 rounded-lg border text-xs font-medium transition ${
+                    role === "attendee"
+                      ? "bg-[#8B5CF6]/15 border-[#8B5CF6] text-white"
+                      : "bg-[#0D0D0F] border-[#26262B] text-zinc-400"
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" /> Attendee
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-mono uppercase text-zinc-400">
+                    Full Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Aarav Sharma"
+                    className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-mono uppercase text-zinc-400">
+                    Phone Number (Optional)
+                  </label>
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-mono uppercase text-zinc-400">
+                    Organization / College / Club {role === "organizer" ? "*" : "(Optional)"}
+                  </label>
+                  <input
+                    type="text"
+                    required={role === "organizer"}
+                    value={organization}
+                    onChange={(e) => setOrganization(e.target.value)}
+                    placeholder={
+                      role === "organizer"
+                        ? "TechFest Organizing Committee"
+                        : "College or company name"
+                    }
+                    className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                  />
+                </div>
+
+                {role === "organizer" ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-mono uppercase text-zinc-400">
+                        Designation / Role
+                      </label>
+                      <input
+                        type="text"
+                        value={designation}
+                        onChange={(e) => setDesignation(e.target.value)}
+                        placeholder="Lead Coordinator"
+                        className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-mono uppercase text-zinc-400">
+                        Typical Event Size
+                      </label>
+                      <select
+                        value={eventSize}
+                        onChange={(e) => setEventSize(e.target.value)}
+                        className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                      >
+                        <option value="">Select size</option>
+                        {EVENT_SIZE_OPTIONS.map((size) => (
+                          <option key={size} value={size}>
+                            {size}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-mono uppercase text-zinc-400">
+                      Favorite Event Areas
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ATTENDEE_INTERESTS.map((area) => {
+                        const selected = interests.includes(area);
+                        return (
+                          <button
+                            key={area}
+                            type="button"
+                            onClick={() => toggleInterest(area)}
+                            className={`px-2.5 py-1 rounded-full border text-[11px] transition ${
+                              selected
+                                ? "bg-[#8B5CF6]/20 border-[#8B5CF6] text-white"
+                                : "bg-[#0D0D0F] border-[#26262B] text-zinc-400 hover:text-zinc-200"
+                            }`}
+                          >
+                            {area}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
           )}
 
           <div className="space-y-3">
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@venue.com"
-              className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#8B5CF6]"
-            />
-            <input
-              type="password"
-              required
-              minLength={authMode === "signup" ? 6 : undefined}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={authMode === "signup" ? "Password (min 6 characters)" : "Password"}
-              className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#8B5CF6]"
-            />
+            <div className="space-y-1">
+              <label className="text-[11px] font-mono uppercase text-zinc-400">Email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@venue.com"
+                className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#8B5CF6]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-mono uppercase text-zinc-400">Password</label>
+              <input
+                type="password"
+                required
+                minLength={authMode === "signup" ? 6 : undefined}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={authMode === "signup" ? "Password (min 6 characters)" : "Password"}
+                className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#8B5CF6]"
+              />
+              {authMode === "signup" && (
+                <p
+                  className={`text-[11px] ${
+                    password.length > 0 && password.length < 6
+                      ? "text-amber-400"
+                      : "text-zinc-500"
+                  }`}
+                >
+                  {passwordStrengthHint}
+                </p>
+              )}
+            </div>
+
+            {authMode === "signup" && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-mono uppercase text-zinc-400">
+                  Confirm Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  className={`w-full bg-[#0D0D0F] border rounded-lg px-3.5 py-2.5 text-sm focus:outline-none ${
+                    passwordsMismatch
+                      ? "border-red-500/60 focus:border-red-500"
+                      : "border-[#26262B] focus:border-[#8B5CF6]"
+                  }`}
+                />
+                {passwordsMismatch && (
+                  <p className="text-[11px] text-red-400">Passwords do not match.</p>
+                )}
+              </div>
+            )}
           </div>
 
           <button
             type="submit"
-            disabled={authLoading}
+            disabled={authLoading || demoLoading || passwordsMismatch}
             className="w-full bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-60 text-white font-medium py-2.5 rounded-lg text-sm flex items-center justify-center gap-2 transition"
           >
             {authLoading
               ? authMode === "login"
-                ? "Signing in..."
+                ? "Logging in..."
                 : "Creating account..."
               : authMode === "login"
-                ? "Sign In"
-                : "Create Account"}
+                ? "Login"
+                : "Sign Up"}
             {!authLoading && <ArrowRight className="w-4 h-4" />}
           </button>
+
+          {authMode === "login" && (
+            <button
+              type="button"
+              disabled={authLoading || demoLoading}
+              onClick={handleDemoLogin}
+              className="w-full border border-[#26262B] bg-[#0D0D0F] hover:border-[#8B5CF6] disabled:opacity-60 text-zinc-200 font-medium py-2.5 rounded-lg text-sm flex items-center justify-center gap-2 transition"
+            >
+              {demoLoading ? "Logging in as Demo Organizer..." : "Try Demo Organizer"}
+            </button>
+          )}
         </form>
 
         <p className="text-center text-xs text-zinc-400">
-          {authMode === "login" ? "Need an organizer account?" : "Already have an account?"}{" "}
+          {authMode === "login" ? "Need a CrowdPulse account?" : "Already have an account?"}{" "}
           <button
             type="button"
             onClick={() => {
@@ -356,7 +682,7 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
             }}
             className="text-[#8B5CF6] hover:underline font-medium"
           >
-            {authMode === "login" ? "Sign up" : "Sign in"}
+            {authMode === "login" ? "Sign Up" : "Login"}
           </button>
         </p>
       </div>

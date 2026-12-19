@@ -10,15 +10,18 @@ import {
   Printer,
   Trash2,
 } from "lucide-react";
+import { AuthControls } from "@/components/AuthControls";
 import { supabase } from "../../lib/supabase";
 
 type EventStatus = "upcoming" | "live" | "ended";
-type ZoneType = "gate" | "food" | "stage" | "helpdesk" | "expo" | "merch";
+type DbZoneType = "gate" | "food" | "stage" | "helpdesk" | "expo" | "merch";
+type ZoneType = DbZoneType | "custom";
 
 interface DraftZone {
   localId: string;
   name: string;
   zone_type: ZoneType;
+  custom_label: string;
   staff_count: number;
 }
 
@@ -46,10 +49,18 @@ function toLocalDatetimeInput(date: Date): string {
 }
 
 const DEFAULT_ZONES: DraftZone[] = [
-  { localId: "z-1", name: "Main Entry Gate", zone_type: "gate", staff_count: 6 },
-  { localId: "z-2", name: "Food Court Central", zone_type: "food", staff_count: 5 },
-  { localId: "z-3", name: "Main Stage Perimeter", zone_type: "stage", staff_count: 8 },
-  { localId: "z-4", name: "Help & First Aid Desk", zone_type: "helpdesk", staff_count: 3 },
+  { localId: "z-1", name: "Main Entry Gate", zone_type: "gate", custom_label: "", staff_count: 6 },
+  { localId: "z-2", name: "Food Court Central", zone_type: "food", custom_label: "", staff_count: 5 },
+  { localId: "z-3", name: "Main Stage Perimeter", zone_type: "stage", custom_label: "", staff_count: 8 },
+  { localId: "z-4", name: "Help & First Aid Desk", zone_type: "helpdesk", custom_label: "", staff_count: 3 },
+];
+
+const ZONE_PRESETS: Array<{ label: string; zone_type: DbZoneType; staff: number }> = [
+  { label: "Main Entry Gate", zone_type: "gate", staff: 5 },
+  { label: "Auditorium / Stage", zone_type: "stage", staff: 6 },
+  { label: "Food Court", zone_type: "food", staff: 5 },
+  { label: "Expo Hall", zone_type: "expo", staff: 4 },
+  { label: "Help Desk", zone_type: "helpdesk", staff: 3 },
 ];
 
 const ZONE_TYPE_LABELS: Record<ZoneType, string> = {
@@ -59,7 +70,19 @@ const ZONE_TYPE_LABELS: Record<ZoneType, string> = {
   helpdesk: "Help Desk",
   expo: "Expo / Booths",
   merch: "Merch Counter",
+  custom: "Custom",
 };
+
+function resolveZoneName(zone: DraftZone): string {
+  const baseName = zone.name.trim();
+  if (zone.zone_type !== "custom") return baseName;
+  const custom = zone.custom_label.trim();
+  if (!baseName) return custom;
+  if (!custom) return baseName;
+  return baseName.toLowerCase().includes(custom.toLowerCase())
+    ? baseName
+    : `${baseName} (${custom})`;
+}
 
 export const Route = createFileRoute("/events/new")({
   component: NewEventWizard,
@@ -82,6 +105,7 @@ function NewEventWizard() {
   const [nextZoneNum, setNextZoneNum] = useState(5);
 
   // Submission state
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
@@ -91,16 +115,42 @@ function NewEventWizard() {
   useEffect(() => {
     setOrigin(window.location.origin);
     setStartTime((prev) => prev || toLocalDatetimeInput(new Date()));
+
+    let active = true;
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (active) setIsAuthenticated(Boolean(data.session));
+      })
+      .catch(() => {
+        if (active) setIsAuthenticated(false);
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) setIsAuthenticated(Boolean(session));
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
-  const addZone = () => {
+  const addZone = (
+    zone_type: ZoneType = "expo",
+    name = "",
+    staff_count = 3,
+  ) => {
     setZones((prev) => [
       ...prev,
       {
         localId: `z-${nextZoneNum}`,
-        name: "",
-        zone_type: "expo",
-        staff_count: 3,
+        name,
+        zone_type,
+        custom_label: "",
+        staff_count,
       },
     ]);
     setNextZoneNum((n) => n + 1);
@@ -134,7 +184,15 @@ function NewEventWizard() {
     setErrorMsg(null);
     setWarningMsg(null);
 
-    const validZones = zones.filter((z) => z.name.trim().length > 0);
+    const missingCustom = zones.find(
+      (z) => z.zone_type === "custom" && z.custom_label.trim().length === 0,
+    );
+    if (missingCustom) {
+      setErrorMsg("Enter a custom destination label for every Custom zone before launching.");
+      return;
+    }
+
+    const validZones = zones.filter((z) => resolveZoneName(z).length > 0);
     if (validZones.length === 0) {
       setErrorMsg("Add at least one named zone before launching.");
       return;
@@ -142,6 +200,13 @@ function NewEventWizard() {
 
     setSubmitting(true);
     try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        setIsAuthenticated(false);
+        setErrorMsg("Sign in required to create or edit events.");
+        return;
+      }
+
       const joinCode = generateJoinCode();
 
       const { data: evData, error: evError } = await supabase
@@ -168,8 +233,8 @@ function NewEventWizard() {
 
       const zonePayload = validZones.map((z) => ({
         event_id: savedEvent.id,
-        name: z.name.trim(),
-        zone_type: z.zone_type,
+        name: resolveZoneName(z),
+        zone_type: (z.zone_type === "custom" ? "expo" : z.zone_type) as DbZoneType,
         staff_count: Math.max(0, Number(z.staff_count) || 0),
         stress_index: 25,
       }));
@@ -213,17 +278,20 @@ function NewEventWizard() {
   return (
     <div className="min-h-screen bg-[#0D0D0F] text-white p-6 md:p-10 print:bg-white print:text-black print:p-4">
       <div className="max-w-4xl mx-auto space-y-6">
-        <div className="space-y-2 print:hidden">
-          <a
-            href="/events"
-            className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Events Hub
-          </a>
-          <p className="text-xs font-mono tracking-widest text-[#8B5CF6] uppercase">
-            CrowdPulse // Registration Wizard
-          </p>
-          <h1 className="text-3xl font-semibold tracking-tight">Register New Event</h1>
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 print:hidden">
+          <div className="space-y-2">
+            <a
+              href="/events"
+              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Events Hub
+            </a>
+            <p className="text-xs font-mono tracking-widest text-[#8B5CF6] uppercase">
+              CrowdPulse // Registration Wizard
+            </p>
+            <h1 className="text-3xl font-semibold tracking-tight">Register New Event</h1>
+          </div>
+          <AuthControls />
         </div>
 
         {/* Step Indicator */}
@@ -247,6 +315,21 @@ function NewEventWizard() {
             </div>
           ))}
         </div>
+
+        {isAuthenticated === false && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 print:hidden">
+            <span className="inline-flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              Sign in required to create or edit events.
+            </span>
+            <a
+              href="/login"
+              className="px-3 py-1 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-medium transition"
+            >
+              Sign In
+            </a>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300 print:hidden">
@@ -366,59 +449,108 @@ function NewEventWizard() {
                   <strong className="text-white">{zones.length}</strong> zone(s).
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={addZone}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#26262B] bg-[#0D0D0F] hover:border-zinc-500 text-xs font-medium text-zinc-200 transition"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Zone
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => addZone("expo", "", 3)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#26262B] bg-[#0D0D0F] hover:border-zinc-500 text-xs font-medium text-zinc-200 transition"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Zone
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addZone("custom", "", 3)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 hover:bg-[#8B5CF6]/20 text-xs font-medium text-[#C4B5FD] transition"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Custom Destination
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-mono uppercase text-zinc-500">Quick add:</span>
+              {ZONE_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => addZone(preset.zone_type, preset.label, preset.staff)}
+                  className="px-2.5 py-1 rounded-full border border-[#26262B] bg-[#0D0D0F] hover:border-[#8B5CF6]/60 text-[11px] text-zinc-300 hover:text-white transition"
+                >
+                  + {preset.label}
+                </button>
+              ))}
             </div>
 
             <div className="space-y-3">
               {zones.map((z) => (
                 <div
                   key={z.localId}
-                  className="grid grid-cols-1 sm:grid-cols-[1fr_170px_110px_40px] gap-2.5 items-center bg-[#0D0D0F] border border-[#26262B] rounded-lg p-3"
+                  className="bg-[#0D0D0F] border border-[#26262B] rounded-lg p-3 space-y-2.5"
                 >
-                  <input
-                    type="text"
-                    value={z.name}
-                    onChange={(e) => updateZone(z.localId, { name: e.target.value })}
-                    placeholder="Zone name (e.g. Gate B West)"
-                    className="bg-[#141417] border border-[#26262B] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
-                  />
-                  <select
-                    value={z.zone_type}
-                    onChange={(e) =>
-                      updateZone(z.localId, { zone_type: e.target.value as ZoneType })
-                    }
-                    className="bg-[#141417] border border-[#26262B] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
-                  >
-                    {(Object.keys(ZONE_TYPE_LABELS) as ZoneType[]).map((type) => (
-                      <option key={type} value={type}>
-                        {ZONE_TYPE_LABELS[type]}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    min={0}
-                    value={z.staff_count}
-                    onChange={(e) =>
-                      updateZone(z.localId, { staff_count: Number(e.target.value) })
-                    }
-                    aria-label="Staff count"
-                    className="bg-[#141417] border border-[#26262B] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => removeZone(z.localId)}
-                    aria-label="Remove zone"
-                    className="flex items-center justify-center p-2 rounded-md border border-[#26262B] text-zinc-400 hover:text-red-400 hover:border-red-500/40 transition"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_170px_110px_40px] gap-2.5 items-center">
+                    <input
+                      type="text"
+                      value={z.name}
+                      onChange={(e) => updateZone(z.localId, { name: e.target.value })}
+                      placeholder={
+                        z.zone_type === "custom"
+                          ? "Optional area name (e.g. North Wing)"
+                          : "Zone name (e.g. Gate B West)"
+                      }
+                      className="bg-[#141417] border border-[#26262B] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                    />
+                    <select
+                      value={z.zone_type}
+                      onChange={(e) =>
+                        updateZone(z.localId, {
+                          zone_type: e.target.value as ZoneType,
+                        })
+                      }
+                      className="bg-[#141417] border border-[#26262B] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                    >
+                      {(Object.keys(ZONE_TYPE_LABELS) as ZoneType[]).map((type) => (
+                        <option key={type} value={type}>
+                          {ZONE_TYPE_LABELS[type]}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={0}
+                      value={z.staff_count}
+                      onChange={(e) =>
+                        updateZone(z.localId, { staff_count: Number(e.target.value) })
+                      }
+                      aria-label="Staff count"
+                      className="bg-[#141417] border border-[#26262B] rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeZone(z.localId)}
+                      aria-label="Remove zone"
+                      className="flex items-center justify-center p-2 rounded-md border border-[#26262B] text-zinc-400 hover:text-red-400 hover:border-red-500/40 transition"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {z.zone_type === "custom" && (
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-mono uppercase text-[#C4B5FD]">
+                        Custom Destination Label *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={z.custom_label}
+                        onChange={(e) =>
+                          updateZone(z.localId, { custom_label: e.target.value })
+                        }
+                        placeholder="e.g. VIP Lounge, Parking Gate B, Workshop Room 3, Medical Tent"
+                        className="w-full bg-[#141417] border border-[#8B5CF6]/40 rounded-md px-3 py-2 text-sm focus:outline-none focus:border-[#8B5CF6]"
+                      />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -433,7 +565,7 @@ function NewEventWizard() {
               </button>
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || isAuthenticated === false}
                 onClick={handleCreateEvent}
                 className="inline-flex items-center gap-2 bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-60 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition"
               >
@@ -509,36 +641,43 @@ function NewEventWizard() {
             {/* Printable QR Standees */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {zones
-                .filter((z) => z.name.trim().length > 0)
-                .map((z) => (
-                  <div
-                    key={z.localId}
-                    className="bg-[#141417] border border-[#26262B] rounded-xl p-5 flex items-center gap-4 print:bg-white print:text-black print:border-zinc-400 print:break-inside-avoid"
-                  >
-                    {qrUrl && (
-                      <img
-                        src={qrUrl}
-                        alt={`QR code for ${z.name}`}
-                        className="w-24 h-24 rounded-lg bg-white p-1 shrink-0 border border-zinc-300"
-                      />
-                    )}
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-[10px] font-mono uppercase tracking-widest text-[#8B5CF6] print:text-black">
-                        CrowdPulse // {ZONE_TYPE_LABELS[z.zone_type]}
-                      </p>
-                      <h3 className="text-base font-semibold truncate">{z.name}</h3>
-                      <p className="text-xs text-zinc-400 print:text-zinc-700">
-                        {createdEvent.title}
-                      </p>
-                      <p className="text-xs font-mono">
-                        Join Code:{" "}
-                        <strong className="tracking-widest">
-                          {createdEvent.volunteer_join_code}
-                        </strong>
-                      </p>
+                .filter((z) => resolveZoneName(z).length > 0)
+                .map((z) => {
+                  const displayName = resolveZoneName(z);
+                  const displayType =
+                    z.zone_type === "custom" && z.custom_label.trim()
+                      ? z.custom_label.trim()
+                      : ZONE_TYPE_LABELS[z.zone_type];
+                  return (
+                    <div
+                      key={z.localId}
+                      className="bg-[#141417] border border-[#26262B] rounded-xl p-5 flex items-center gap-4 print:bg-white print:text-black print:border-zinc-400 print:break-inside-avoid"
+                    >
+                      {qrUrl && (
+                        <img
+                          src={qrUrl}
+                          alt={`QR code for ${displayName}`}
+                          className="w-24 h-24 rounded-lg bg-white p-1 shrink-0 border border-zinc-300"
+                        />
+                      )}
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-[10px] font-mono uppercase tracking-widest text-[#8B5CF6] print:text-black">
+                          CrowdPulse // {displayType}
+                        </p>
+                        <h3 className="text-base font-semibold truncate">{displayName}</h3>
+                        <p className="text-xs text-zinc-400 print:text-zinc-700">
+                          {createdEvent.title}
+                        </p>
+                        <p className="text-xs font-mono">
+                          Join Code:{" "}
+                          <strong className="tracking-widest">
+                            {createdEvent.volunteer_join_code}
+                          </strong>
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
             </div>
           </div>
         )}

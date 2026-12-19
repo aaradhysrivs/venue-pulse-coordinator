@@ -15,10 +15,20 @@ import {
   Ticket,
   Users,
 } from "lucide-react";
+import { AuthControls } from "@/components/AuthControls";
 import { supabase } from "../../../lib/supabase";
 
 type EventStatus = "live" | "upcoming" | "ended";
-type ZoneType = "gate" | "food" | "stage" | "helpdesk" | "expo" | "merch";
+type DbZoneType = "gate" | "food" | "stage" | "helpdesk" | "expo" | "merch";
+type ZoneType = DbZoneType | "custom";
+
+const ZONE_PRESETS: Array<{ label: string; zone_type: DbZoneType; staff: string }> = [
+  { label: "Main Entry Gate", zone_type: "gate", staff: "5" },
+  { label: "Auditorium / Stage", zone_type: "stage", staff: "6" },
+  { label: "Food Court", zone_type: "food", staff: "5" },
+  { label: "Expo Hall", zone_type: "expo", staff: "4" },
+  { label: "Help Desk", zone_type: "helpdesk", staff: "3" },
+];
 
 interface EventInfo {
   id: string;
@@ -91,6 +101,8 @@ function EventCommandPage({ eventId }: { eventId: string }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [liveSync, setLiveSync] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
 
   // Transfer bar state
   const [fromZoneId, setFromZoneId] = useState("");
@@ -100,6 +112,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
   const [showAddZone, setShowAddZone] = useState(false);
   const [newZoneName, setNewZoneName] = useState("");
   const [newZoneType, setNewZoneType] = useState<ZoneType>("expo");
+  const [newCustomLabel, setNewCustomLabel] = useState("");
   const [newZoneStaff, setNewZoneStaff] = useState("3");
 
   useEffect(() => {
@@ -140,6 +153,106 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     };
   }, [eventId]);
 
+  useEffect(() => {
+    const channel = supabase
+      .channel(`event-ops-${eventId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "events",
+          filter: `id=eq.${eventId}`,
+        },
+        (payload) => {
+          setEvent(payload.new as EventInfo);
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "zones",
+          filter: `event_id=eq.${eventId}`,
+        },
+        (payload) => {
+          if (payload.eventType === "INSERT") {
+            const row = payload.new as ZoneRow;
+            setZones((prev) =>
+              prev.some((z) => z.id === row.id)
+                ? prev
+                : [...prev, row].sort((a, b) => a.name.localeCompare(b.name)),
+            );
+          } else if (payload.eventType === "UPDATE") {
+            const row = payload.new as ZoneRow;
+            setZones((prev) => prev.map((z) => (z.id === row.id ? row : z)));
+          } else if (payload.eventType === "DELETE") {
+            const deletedId = (payload.old as { id?: string } | null)?.id;
+            if (deletedId) {
+              setZones((prev) => prev.filter((z) => z.id !== deletedId));
+            }
+          }
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "dispatch_logs",
+          filter: `event_id=eq.${eventId}`,
+        },
+        (payload) => {
+          const row = payload.new as LogRow;
+          setLogs((prev) =>
+            prev.some((l) => l.id === row.id) ? prev : [row, ...prev],
+          );
+        },
+      )
+      .subscribe((status) => {
+        setLiveSync(status === "SUBSCRIBED");
+      });
+
+    return () => {
+      setLiveSync(false);
+      supabase.removeChannel(channel);
+    };
+  }, [eventId]);
+
+  useEffect(() => {
+    let active = true;
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (active) setIsAuthenticated(Boolean(data.session));
+      })
+      .catch(() => {
+        if (active) setIsAuthenticated(false);
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) setIsAuthenticated(Boolean(session));
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const requireSession = async (): Promise<boolean> => {
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) {
+      setIsAuthenticated(false);
+      setErrorMsg("Sign in required to create or edit events.");
+      return false;
+    }
+    return true;
+  };
+
   const kpis = useMemo(() => {
     const totalStaff = zones.reduce((s, z) => s + Number(z.staff_count || 0), 0);
     const avgStress =
@@ -171,6 +284,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
 
   const handleStatusChange = async (next: EventStatus) => {
     if (!event || event.status === next) return;
+    if (!(await requireSession())) return;
     setErrorMsg(null);
     setBusyId("status");
     const { error } = await supabase
@@ -182,6 +296,29 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       setErrorMsg(error.message);
     } else {
       setEvent({ ...event, status: next });
+    }
+    setBusyId(null);
+  };
+
+  const handleEndEvent = async () => {
+    if (!event || event.status === "ended") return;
+    if (!(await requireSession())) return;
+    const confirmed = window.confirm(
+      `End "${event.title}"? This will mark the event as ended.`,
+    );
+    if (!confirmed) return;
+
+    setErrorMsg(null);
+    setBusyId("end-event");
+    const { error } = await supabase
+      .from("events")
+      .update({ status: "ended" })
+      .eq("id", event.id);
+
+    if (error) {
+      setErrorMsg(error.message);
+    } else {
+      setEvent({ ...event, status: "ended" });
     }
     setBusyId(null);
   };
@@ -209,13 +346,17 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       return;
     }
     if (data) {
-      setLogs((prev) => [data as LogRow, ...prev]);
+      const row = data as LogRow;
+      setLogs((prev) =>
+        prev.some((l) => l.id === row.id) ? prev : [row, ...prev],
+      );
     }
   };
 
   const handleAdjustStaff = async (zone: ZoneRow, delta: number) => {
     const nextStaff = Math.max(0, zone.staff_count + delta);
     if (nextStaff === zone.staff_count) return;
+    if (!(await requireSession())) return;
 
     setErrorMsg(null);
     setBusyId(zone.id);
@@ -251,6 +392,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
   };
 
   const handleFlashVoucher = async (zone: ZoneRow) => {
+    if (!(await requireSession())) return;
     setErrorMsg(null);
     setBusyId(zone.id);
     const nextStress = clampStress(zone.stress_index - 14);
@@ -289,6 +431,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       setErrorMsg(`${source.name} has no staff left to transfer.`);
       return;
     }
+    if (!(await requireSession())) return;
 
     setErrorMsg(null);
     setBusyId("transfer");
@@ -338,16 +481,40 @@ function EventCommandPage({ eventId }: { eventId: string }) {
 
   const handleAddZone = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newZoneName.trim()) return;
+    const baseName = newZoneName.trim();
+    const customLabel = newCustomLabel.trim();
+
+    if (newZoneType === "custom" && !customLabel) {
+      setErrorMsg("Enter a custom destination label before adding this zone.");
+      return;
+    }
+
+    const finalName =
+      newZoneType === "custom"
+        ? baseName
+          ? baseName.toLowerCase().includes(customLabel.toLowerCase())
+            ? baseName
+            : `${baseName} (${customLabel})`
+          : customLabel
+        : baseName;
+
+    if (!finalName) {
+      setErrorMsg("Enter a zone name before adding this zone.");
+      return;
+    }
+
+    if (!(await requireSession())) return;
     setErrorMsg(null);
     setBusyId("add-zone");
+
+    const dbZoneType: DbZoneType = newZoneType === "custom" ? "expo" : newZoneType;
 
     const { data, error } = await supabase
       .from("zones")
       .insert({
         event_id: eventId,
-        name: newZoneName.trim(),
-        zone_type: newZoneType,
+        name: finalName,
+        zone_type: dbZoneType,
         staff_count: Math.max(0, Number(newZoneStaff) || 0),
         stress_index: 25,
       })
@@ -357,8 +524,15 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     if (error || !data) {
       setErrorMsg(error?.message ?? "Could not add zone.");
     } else {
-      setZones((prev) => [...prev, data as ZoneRow]);
+      const row = data as ZoneRow;
+      setZones((prev) =>
+        prev.some((z) => z.id === row.id)
+          ? prev
+          : [...prev, row].sort((a, b) => a.name.localeCompare(b.name)),
+      );
       setNewZoneName("");
+      setNewCustomLabel("");
+      setNewZoneType("expo");
       setNewZoneStaff("3");
       setShowAddZone(false);
     }
@@ -412,6 +586,20 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                   CODE: {event.volunteer_join_code}
                   {copied ? <CheckCircle2 className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                 </button>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-mono ${
+                    liveSync
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                      : "border-[#26262B] bg-[#0D0D0F] text-zinc-400"
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      liveSync ? "bg-emerald-400" : "bg-zinc-500"
+                    }`}
+                  />
+                  {liveSync ? "Realtime Live" : "Connecting"}
+                </span>
               </div>
               <p className="text-xs text-zinc-400">{event.venue}</p>
             </div>
@@ -422,7 +610,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                   <button
                     key={st}
                     type="button"
-                    disabled={busyId === "status"}
+                    disabled={busyId === "status" || busyId === "end-event"}
                     onClick={() => handleStatusChange(st)}
                     className={`px-2.5 py-1 rounded-md text-xs font-mono uppercase transition ${
                       event.status === st
@@ -434,12 +622,33 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                   </button>
                 ))}
               </div>
+              {event.status === "ended" ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-500/30 bg-zinc-500/15 text-xs font-mono uppercase text-zinc-300">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Ended
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyId === "end-event" || busyId === "status"}
+                  onClick={handleEndEvent}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 disabled:opacity-50 text-xs font-medium text-red-300 transition"
+                >
+                  {busyId === "end-event" ? "Ending..." : "End Event"}
+                </button>
+              )}
+              <a
+                href={`/attendee/${event.id}`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#26262B] bg-[#0D0D0F] hover:border-emerald-500/50 text-xs font-medium text-emerald-300 transition"
+              >
+                <Users className="w-3.5 h-3.5" /> Attendee View
+              </a>
               <a
                 href={`/events/${event.id}/report`}
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#26262B] bg-[#0D0D0F] hover:border-[#8B5CF6] text-xs font-medium text-zinc-100 transition"
               >
                 <FileBarChart className="w-4 h-4 text-[#8B5CF6]" /> View Review Report
               </a>
+              <AuthControls />
             </div>
           </div>
 
@@ -475,6 +684,21 @@ function EventCommandPage({ eventId }: { eventId: string }) {
           </div>
         </header>
 
+        {isAuthenticated === false && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+            <span className="inline-flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              Sign in required to create or edit events.
+            </span>
+            <a
+              href="/login"
+              className="px-3 py-1 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-medium transition"
+            >
+              Sign In
+            </a>
+          </div>
+        )}
+
         {errorMsg && (
           <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -501,42 +725,96 @@ function EventCommandPage({ eventId }: { eventId: string }) {
             {showAddZone && (
               <form
                 onSubmit={handleAddZone}
-                className="bg-[#141417] border border-[#26262B] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-[1fr_140px_90px_auto] gap-2.5"
+                className="bg-[#141417] border border-[#26262B] rounded-xl p-4 space-y-3"
               >
-                <input
-                  type="text"
-                  required
-                  value={newZoneName}
-                  onChange={(e) => setNewZoneName(e.target.value)}
-                  placeholder="Zone name"
-                  className="bg-[#0D0D0F] border border-[#26262B] rounded-md px-3 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
-                />
-                <select
-                  value={newZoneType}
-                  onChange={(e) => setNewZoneType(e.target.value as ZoneType)}
-                  className="bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
-                >
-                  <option value="gate">Entry Gate</option>
-                  <option value="food">Food Court</option>
-                  <option value="stage">Stage</option>
-                  <option value="helpdesk">Help Desk</option>
-                  <option value="expo">Expo</option>
-                  <option value="merch">Merch</option>
-                </select>
-                <input
-                  type="number"
-                  min={0}
-                  value={newZoneStaff}
-                  onChange={(e) => setNewZoneStaff(e.target.value)}
-                  className="bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
-                />
-                <button
-                  type="submit"
-                  disabled={busyId === "add-zone"}
-                  className="px-3.5 py-2 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-xs font-medium transition"
-                >
-                  Save
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-mono uppercase text-zinc-500 mr-1">
+                    Presets:
+                  </span>
+                  {ZONE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setNewZoneName(preset.label);
+                        setNewZoneType(preset.zone_type);
+                        setNewCustomLabel("");
+                        setNewZoneStaff(preset.staff);
+                      }}
+                      className="px-2.5 py-1 rounded-full border border-[#26262B] bg-[#0D0D0F] hover:border-[#8B5CF6]/60 text-[11px] text-zinc-300 hover:text-white transition"
+                    >
+                      + {preset.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewZoneType("custom");
+                      setNewZoneName("");
+                    }}
+                    className="px-2.5 py-1 rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 hover:bg-[#8B5CF6]/20 text-[11px] text-[#C4B5FD] transition"
+                  >
+                    + Custom Destination
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px_90px_auto] gap-2.5">
+                  <input
+                    type="text"
+                    required={newZoneType !== "custom"}
+                    value={newZoneName}
+                    onChange={(e) => setNewZoneName(e.target.value)}
+                    placeholder={
+                      newZoneType === "custom"
+                        ? "Optional area name (e.g. North Wing)"
+                        : "Zone name"
+                    }
+                    className="bg-[#0D0D0F] border border-[#26262B] rounded-md px-3 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                  />
+                  <select
+                    value={newZoneType}
+                    onChange={(e) => setNewZoneType(e.target.value as ZoneType)}
+                    className="bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                  >
+                    <option value="gate">Entry Gate</option>
+                    <option value="food">Food Court</option>
+                    <option value="stage">Stage</option>
+                    <option value="helpdesk">Help Desk</option>
+                    <option value="expo">Expo</option>
+                    <option value="merch">Merch</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newZoneStaff}
+                    onChange={(e) => setNewZoneStaff(e.target.value)}
+                    className="bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyId === "add-zone"}
+                    className="px-3.5 py-2 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-xs font-medium transition"
+                  >
+                    Save
+                  </button>
+                </div>
+
+                {newZoneType === "custom" && (
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-mono uppercase text-[#C4B5FD]">
+                      Custom Destination Label *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newCustomLabel}
+                      onChange={(e) => setNewCustomLabel(e.target.value)}
+                      placeholder="e.g. VIP Lounge, Parking Gate B, Workshop Room 3, Medical Tent"
+                      className="w-full bg-[#0D0D0F] border border-[#8B5CF6]/40 rounded-md px-3 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                    />
+                  </div>
+                )}
               </form>
             )}
 

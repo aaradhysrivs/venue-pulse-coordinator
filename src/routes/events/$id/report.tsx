@@ -9,6 +9,7 @@ import {
   ArrowLeft,
   CheckCircle2,
 } from "lucide-react";
+import { AuthControls } from "@/components/AuthControls";
 import { supabase } from "../../../lib/supabase";
 
 interface EventInfo {
@@ -133,8 +134,8 @@ function EventReportPage({ eventId }: { eventId: string }) {
   };
 
   return (
-    <div className="min-h-screen bg-[#0D0D0F] text-white p-6 md:p-10">
-      <div className="max-w-5xl mx-auto space-y-6">
+    <div className="min-h-screen bg-[#0D0D0F] text-white p-6 md:p-10 print:h-auto print:min-h-0 print:overflow-visible print:p-4">
+      <div className="max-w-5xl mx-auto space-y-6 print:max-w-none print:overflow-visible">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
           <a
             href="/events"
@@ -142,7 +143,7 @@ function EventReportPage({ eventId }: { eventId: string }) {
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Events Hub
           </a>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={exportCsv}
               className="inline-flex items-center gap-2 bg-[#141417] border border-[#26262B] hover:border-zinc-500 px-3.5 py-2 rounded-lg text-xs font-medium transition"
@@ -155,6 +156,7 @@ function EventReportPage({ eventId }: { eventId: string }) {
             >
               <Printer className="w-3.5 h-3.5" /> Save PDF Report
             </button>
+            <AuthControls />
           </div>
         </div>
 
@@ -199,11 +201,11 @@ function EventReportPage({ eventId }: { eventId: string }) {
           <p className="text-sm text-zinc-200 leading-relaxed">{aiSummary}</p>
         </div>
 
-        <div className="bg-[#141417] border border-[#26262B] rounded-xl p-5 space-y-4">
+        <div className="bg-[#141417] border border-[#26262B] rounded-xl p-5 space-y-4 print:overflow-visible print:max-h-none print:h-auto">
           <h2 className="text-sm font-mono uppercase text-zinc-300 flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-[#8B5CF6]" /> Zone & Vendor Scorecard
           </h2>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto print:overflow-visible print:max-h-none print:h-auto">
             <table className="w-full text-left text-sm">
               <thead className="text-[11px] font-mono uppercase text-zinc-500 border-b border-[#26262B]">
                 <tr>
@@ -245,15 +247,15 @@ function EventReportPage({ eventId }: { eventId: string }) {
           </div>
         </div>
 
-        <div className="bg-[#141417] border border-[#26262B] rounded-xl p-5 space-y-3">
+        <div className="bg-[#141417] border border-[#26262B] rounded-xl p-5 space-y-3 print:overflow-visible print:max-h-none print:h-auto">
           <h2 className="text-sm font-mono uppercase text-zinc-300 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-400" /> Dispatch & Audit Log ({logs.length})
           </h2>
-          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-1 print:max-h-none print:h-auto print:overflow-visible print:pr-0">
             {logs.map((l) => (
               <div
                 key={l.id}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2.5 text-xs"
+                className="audit-log-row flex flex-col sm:flex-row sm:items-center justify-between gap-1 bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2.5 text-xs"
               >
                 <div className="space-y-0.5">
                   <span className="font-mono text-[#8B5CF6] mr-2">[{l.action_type}]</span>

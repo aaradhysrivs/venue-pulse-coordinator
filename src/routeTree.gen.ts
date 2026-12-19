@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as AttendeeIdRouteImport } from './routes/attendee/$id'
 import { Route as EventsIndexRouteImport } from './routes/events/index'
 import { Route as EventsNewRouteImport } from './routes/events/new'
 import { Route as EventsIdIndexRouteImport } from './routes/events/$id/index'
@@ -26,15 +27,20 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AttendeeIdRoute = AttendeeIdRouteImport.update({
+  id: '/attendee/$id',
+  path: '/attendee/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const EventsIndexRoute = EventsIndexRouteImport.update({
   id: '/events/',
   path: '/events/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EventsNewRoute = EventsNewRouteImport.update({
-  id: '/new',
-  path: '/new',
-  getParentRoute: () => EventsRoute,
+  id: '/events/new',
+  path: '/events/new',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const EventsIdIndexRoute = EventsIdIndexRouteImport.update({
   id: '/events/$id/',
@@ -42,14 +48,15 @@ const EventsIdIndexRoute = EventsIdIndexRouteImport.update({
   getParentRoute: () => rootRouteImport,
 } as any)
 const EventsIdReportRoute = EventsIdReportRouteImport.update({
-  id: '/$id/report',
-  path: '/$id/report',
-  getParentRoute: () => EventsRoute,
+  id: '/events/$id/report',
+  path: '/events/$id/report',
+  getParentRoute: () => rootRouteImport,
 } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/attendee/$id': typeof AttendeeIdRoute
   '/events/new': typeof EventsNewRoute
   '/events/': typeof EventsIndexRoute
   '/events/$id/report': typeof EventsIdReportRoute
@@ -58,6 +65,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/attendee/$id': typeof AttendeeIdRoute
   '/events/new': typeof EventsNewRoute
   '/events': typeof EventsIndexRoute
   '/events/$id/report': typeof EventsIdReportRoute
@@ -67,6 +75,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/attendee/$id': typeof AttendeeIdRoute
   '/events/new': typeof EventsNewRoute
   '/events/': typeof EventsIndexRoute
   '/events/$id/report': typeof EventsIdReportRoute
@@ -77,6 +86,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
+    | '/attendee/$id'
     | '/events/new'
     | '/events/'
     | '/events/$id/report'
@@ -85,6 +95,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/login'
+    | '/attendee/$id'
     | '/events/new'
     | '/events'
     | '/events/$id/report'
@@ -93,6 +104,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/login'
+    | '/attendee/$id'
     | '/events/new'
     | '/events/'
     | '/events/$id/report'
@@ -102,7 +114,10 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
+  AttendeeIdRoute: typeof AttendeeIdRoute
+  EventsNewRoute: typeof EventsNewRoute
   EventsIndexRoute: typeof EventsIndexRoute
+  EventsIdReportRoute: typeof EventsIdReportRoute
   EventsIdIndexRoute: typeof EventsIdIndexRoute
 }
 
@@ -122,6 +137,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/attendee/$id': {
+      id: '/attendee/$id'
+      path: '/attendee/$id'
+      fullPath: '/attendee/$id'
+      preLoaderRoute: typeof AttendeeIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/events/': {
       id: '/events/'
       path: '/events'
@@ -131,10 +153,10 @@ declare module '@tanstack/react-router' {
     }
     '/events/new': {
       id: '/events/new'
-      path: '/new'
+      path: '/events/new'
       fullPath: '/events/new'
       preLoaderRoute: typeof EventsNewRouteImport
-      parentRoute: typeof EventsRoute
+      parentRoute: typeof rootRouteImport
     }
     '/events/$id/': {
       id: '/events/$id/'
@@ -145,10 +167,10 @@ declare module '@tanstack/react-router' {
     }
     '/events/$id/report': {
       id: '/events/$id/report'
-      path: '/$id/report'
+      path: '/events/$id/report'
       fullPath: '/events/$id/report'
       preLoaderRoute: typeof EventsIdReportRouteImport
-      parentRoute: typeof EventsRoute
+      parentRoute: typeof rootRouteImport
     }
   }
 }
@@ -156,7 +178,10 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
+  AttendeeIdRoute: AttendeeIdRoute,
+  EventsNewRoute: EventsNewRoute,
   EventsIndexRoute: EventsIndexRoute,
+  EventsIdReportRoute: EventsIdReportRoute,
   EventsIdIndexRoute: EventsIdIndexRoute,
 }
 export const routeTree = rootRouteImport

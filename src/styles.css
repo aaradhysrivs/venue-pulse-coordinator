@@ -174,3 +174,33 @@
   .telemetry-dot { animation: none; }
   .flow-dot { display: none; }
 }
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  * {
+    scrollbar-width: none !important;
+  }
+
+  *::-webkit-scrollbar {
+    display: none !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr,
+  .audit-log-row {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
