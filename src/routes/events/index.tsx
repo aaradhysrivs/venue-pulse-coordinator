@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   AlertCircle,
   Plus,
@@ -9,10 +9,15 @@ import {
   ArrowRight,
   FileBarChart,
   Compass,
+  Play,
   Trash2,
 } from "lucide-react";
 import { AuthControls } from "@/components/AuthControls";
-import { deleteEventWithDependents } from "@/lib/crowdTypes";
+import {
+  deleteEventWithDependents,
+  isDemoEvent,
+  launchOrOpenLiveDemoEvent,
+} from "@/lib/crowdTypes";
 import { supabase } from "../../lib/supabase";
 
 type EventStatus = "live" | "upcoming" | "ended";
@@ -33,10 +38,12 @@ export const Route = createFileRoute("/events/")({
 });
 
 function EventsPage() {
+  const navigate = useNavigate();
   const [events, setEvents] = useState<EventItem[]>([]);
   const [filter, setFilter] = useState<"all" | EventStatus>("all");
   const [loading, setLoading] = useState(true);
   const [role, setRole] = useState<UserRole>("organizer");
+  const [launchingDemo, setLaunchingDemo] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -77,6 +84,21 @@ function EventsPage() {
       subscription.unsubscribe();
     };
   }, []);
+
+  const handleLaunchDemo = async () => {
+    if (launchingDemo) return;
+    setErrorMsg(null);
+    setLaunchingDemo(true);
+    const { eventId, error } = await launchOrOpenLiveDemoEvent();
+    setLaunchingDemo(false);
+
+    if (error || !eventId) {
+      setErrorMsg(error ?? "Could not launch Live Demo event.");
+      return;
+    }
+
+    await navigate({ to: "/events/$id", params: { id: eventId } });
+  };
 
   const handleDeleteEvent = async (ev: EventItem) => {
     if (ev.status === "live") {
@@ -125,12 +147,23 @@ function EventsPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             {!isAttendee && (
-              <a
-                href="/events/new"
-                className="inline-flex items-center justify-center gap-2 bg-[#8B5CF6] hover:bg-[#7C3AED] text-white px-4 py-2.5 rounded-lg text-sm font-medium transition"
-              >
-                <Plus className="w-4 h-4" /> Register Event
-              </a>
+              <>
+                <button
+                  type="button"
+                  disabled={launchingDemo}
+                  onClick={handleLaunchDemo}
+                  className="inline-flex items-center justify-center gap-2 border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-60 text-emerald-300 px-4 py-2.5 rounded-lg text-sm font-medium transition"
+                >
+                  <Play className="w-4 h-4" />
+                  {launchingDemo ? "Launching Demo..." : "Launch Live Demo"}
+                </button>
+                <a
+                  href="/events/new"
+                  className="inline-flex items-center justify-center gap-2 bg-[#8B5CF6] hover:bg-[#7C3AED] text-white px-4 py-2.5 rounded-lg text-sm font-medium transition"
+                >
+                  <Plus className="w-4 h-4" /> Register Event
+                </a>
+              </>
             )}
             <AuthControls />
           </div>
@@ -142,7 +175,7 @@ function EventsPage() {
             <div className="space-y-1">
               <p className="text-sm font-medium text-white">Live Crowd Companion</p>
               <p className="text-xs text-zinc-300">
-                Open any event below to find the shortest queues, claim live flash vouchers,
+                Open any event below to find the shortest queues, claim live vouchers,
                 bookmark your favorite spots, and view past event recaps.
               </p>
             </div>
@@ -180,8 +213,21 @@ function EventsPage() {
             <p className="text-xs text-zinc-500">
               {isAttendee
                 ? "Check back soon for live events and crowd guidance."
-                : "Register your first fest or expo to generate a 6-digit volunteer code and QR kit."}
+                : "Register your first fest or expo, or launch the moving Live Demo event."}
             </p>
+            {!isAttendee && filter === "live" && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  disabled={launchingDemo}
+                  onClick={handleLaunchDemo}
+                  className="inline-flex items-center gap-2 border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-60 text-emerald-300 px-4 py-2 rounded-lg text-xs font-medium transition"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  {launchingDemo ? "Launching Demo..." : "Launch Live Demo"}
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -198,17 +244,25 @@ function EventsPage() {
                   className="bg-[#141417] border border-[#26262B] rounded-xl p-5 flex flex-col justify-between space-y-5 hover:border-zinc-600 transition"
                 >
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1.5 text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border ${
-                          badgeStyles[ev.status]
-                        }`}
-                      >
-                        {ev.status === "live" && <Radio className="w-3 h-3 animate-pulse" />}
-                        {ev.status === "upcoming" && <Calendar className="w-3 h-3" />}
-                        {ev.status === "ended" && <CheckCircle2 className="w-3 h-3" />}
-                        {ev.status}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border ${
+                            badgeStyles[ev.status]
+                          }`}
+                        >
+                          {ev.status === "live" && <Radio className="w-3 h-3 animate-pulse" />}
+                          {ev.status === "upcoming" && <Calendar className="w-3 h-3" />}
+                          {ev.status === "ended" && <CheckCircle2 className="w-3 h-3" />}
+                          {ev.status}
+                        </span>
+                        {ev.status === "live" && isDemoEvent(ev) && (
+                          <span className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                            Live Demo · Auto-Flow
+                          </span>
+                        )}
+                      </div>
                       {!isAttendee && (
                         <span className="text-xs font-mono text-zinc-400">
                           CODE: <strong className="text-white">{ev.volunteer_join_code}</strong>

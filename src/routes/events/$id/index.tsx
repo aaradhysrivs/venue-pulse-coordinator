@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   Activity,
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
   ArrowRightLeft,
+  ArrowUp,
   CheckCircle2,
   Copy,
   FileBarChart,
@@ -13,8 +15,11 @@ import {
   Megaphone,
   MessageSquareWarning,
   Minus,
+  Pause,
+  Play,
   Plus,
   Radio,
+  Sparkles,
   Ticket,
   Trash2,
   Users,
@@ -24,9 +29,11 @@ import {
   REPORT_TYPE_META,
   SEVERITY_META,
   deleteEventWithDependents,
+  isDemoEvent,
   type AnnouncementSeverity,
   type CrowdReport,
   type CrowdReportStatus,
+  type CrowdReportType,
   type EventAnnouncement,
   type EventStatus,
 } from "@/lib/crowdTypes";
@@ -41,6 +48,13 @@ const ZONE_PRESETS: Array<{ label: string; zone_type: DbZoneType; staff: string 
   { label: "Food Court", zone_type: "food", staff: "5" },
   { label: "Expo Hall", zone_type: "expo", staff: "4" },
   { label: "Help Desk", zone_type: "helpdesk", staff: "3" },
+];
+
+const SIM_PULSE_MESSAGES: Array<{ type: CrowdReportType; note: string }> = [
+  { type: "queue_packed", note: "Line picked up quickly over the last few minutes." },
+  { type: "needs_water_ac", note: "Attendees asking for extra water or cooling near the queue." },
+  { type: "moving_fast", note: "Queue moving smoothly right now." },
+  { type: "gate_issue", note: "Scanner lane briefly slowed — checking backup handheld." },
 ];
 
 interface EventInfo {
@@ -73,8 +87,17 @@ interface LogRow {
   created_at: string;
 }
 
-function clampStress(value: number): number {
-  return Math.max(5, Math.min(98, Math.round(value)));
+interface RecommendedAction {
+  id: string;
+  kind: "transfer" | "voucher";
+  title: string;
+  detail: string;
+  targetZoneId: string;
+  sourceZoneId?: string;
+}
+
+function clampStress(value: number, min = 5, max = 98): number {
+  return Math.max(min, Math.min(max, Math.round(value)));
 }
 
 function stressTone(stress: number) {
@@ -119,7 +142,39 @@ function EventCommandPage({ eventId }: { eventId: string }) {
   const [copied, setCopied] = useState(false);
   const [liveSync, setLiveSync] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<"organizer" | "attendee">("organizer");
+
+  // Auto-Flow simulation state
+  const [autoFlowEnabled, setAutoFlowEnabled] = useState(false);
+  const [autoFlowBanner, setAutoFlowBanner] = useState<string | null>(null);
+  const [zoneTrends, setZoneTrends] = useState<Record<string, "up" | "down">>({});
+  const [highlightedZones, setHighlightedZones] = useState<Record<string, number>>({});
+  const [dismissedRecIds, setDismissedRecIds] = useState<string[]>([]);
+  const autoFlowInitRef = useRef(false);
+
+  // Refs for stable interval callbacks (prevents resetting the 12-15s timer every 3.5s)
+  const eventRef = useRef<EventInfo | null>(null);
+  const zonesRef = useRef<ZoneRow[]>([]);
+  const reportsRef = useRef<CrowdReport[]>([]);
+  const userIdRef = useRef<string | null>(null);
+  const inFlightDriftRef = useRef(false);
+  const inFlightActionRef = useRef(false);
+  const driftCursorRef = useRef(0);
+  const actionToggleRef = useRef(0);
+
+  useEffect(() => {
+    eventRef.current = event;
+  }, [event]);
+  useEffect(() => {
+    zonesRef.current = zones;
+  }, [zones]);
+  useEffect(() => {
+    reportsRef.current = reports;
+  }, [reports]);
+  useEffect(() => {
+    userIdRef.current = currentUserId;
+  }, [currentUserId]);
 
   // Broadcast composer state
   const [broadcastMsg, setBroadcastMsg] = useState("");
@@ -138,6 +193,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
 
   useEffect(() => {
     let active = true;
+    autoFlowInitRef.current = false;
     async function load() {
       setErrorMsg(null);
       const [evRes, zRes, lRes, rRes, aRes] = await Promise.all([
@@ -166,7 +222,14 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       const err = evRes.error || zRes.error || lRes.error;
       if (err) setErrorMsg(err.message);
 
-      if (evRes.data) setEvent(evRes.data as EventInfo);
+      if (evRes.data) {
+        const loadedEvent = evRes.data as EventInfo;
+        setEvent(loadedEvent);
+        if (!autoFlowInitRef.current) {
+          autoFlowInitRef.current = true;
+          setAutoFlowEnabled(loadedEvent.status === "live" && isDemoEvent(loadedEvent));
+        }
+      }
       if (zRes.data) {
         const list = zRes.data as ZoneRow[];
         setZones(list);
@@ -199,7 +262,11 @@ function EventCommandPage({ eventId }: { eventId: string }) {
           filter: `id=eq.${eventId}`,
         },
         (payload) => {
-          setEvent(payload.new as EventInfo);
+          const next = payload.new as EventInfo;
+          setEvent(next);
+          if (next.status === "ended") {
+            setAutoFlowEnabled(false);
+          }
         },
       )
       .on(
@@ -220,7 +287,16 @@ function EventCommandPage({ eventId }: { eventId: string }) {
             );
           } else if (payload.eventType === "UPDATE") {
             const row = payload.new as ZoneRow;
-            setZones((prev) => prev.map((z) => (z.id === row.id ? row : z)));
+            setZones((prev) => {
+              const oldRow = prev.find((z) => z.id === row.id);
+              if (oldRow && oldRow.stress_index !== row.stress_index) {
+                setZoneTrends((t) => ({
+                  ...t,
+                  [row.id]: row.stress_index > oldRow.stress_index ? "up" : "down",
+                }));
+              }
+              return prev.map((z) => (z.id === row.id ? row : z));
+            });
           } else if (payload.eventType === "DELETE") {
             const deletedId = (payload.old as { id?: string } | null)?.id;
             if (deletedId) {
@@ -321,10 +397,14 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       .then(({ data }) => {
         if (!active) return;
         setIsAuthenticated(Boolean(data.session));
+        setCurrentUserId(data.session?.user?.id ?? null);
         setUserRole(readRole(data.session?.user?.user_metadata));
       })
       .catch(() => {
-        if (active) setIsAuthenticated(false);
+        if (active) {
+          setIsAuthenticated(false);
+          setCurrentUserId(null);
+        }
       });
 
     const {
@@ -332,6 +412,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return;
       setIsAuthenticated(Boolean(session));
+      setCurrentUserId(session?.user?.id ?? null);
       setUserRole(readRole(session?.user?.user_metadata));
     });
 
@@ -340,6 +421,195 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       subscription.unsubscribe();
     };
   }, []);
+
+  // Auto-Flow simulation loop (strictly signed-in non-attendees on live events)
+  useEffect(() => {
+    if (!autoFlowEnabled || !currentUserId || userRole === "attendee") return;
+    if (event?.status !== "live") return;
+
+    const markHighlight = (zoneId: string) => {
+      const stamp = Date.now();
+      setHighlightedZones((prev) => ({ ...prev, [zoneId]: stamp }));
+      window.setTimeout(() => {
+        setHighlightedZones((prev) => {
+          if (prev[zoneId] !== stamp) return prev;
+          const next = { ...prev };
+          delete next[zoneId];
+          return next;
+        });
+      }, 1400);
+    };
+
+    // Drift 1-2 rotating zones every 3.8s
+    const driftTimer = window.setInterval(async () => {
+      if (inFlightDriftRef.current) return;
+      if (eventRef.current?.status !== "live" || !userIdRef.current) return;
+
+      const list = zonesRef.current;
+      if (list.length === 0) return;
+
+      inFlightDriftRef.current = true;
+      try {
+        const count = list.length >= 2 ? 2 : 1;
+        const picked: ZoneRow[] = [];
+        for (let i = 0; i < count; i++) {
+          const item = list[(driftCursorRef.current + i) % list.length];
+          if (item && !picked.some((p) => p.id === item.id)) {
+            picked.push(item);
+          }
+        }
+        driftCursorRef.current = (driftCursorRef.current + count) % list.length;
+
+        for (const zone of picked) {
+          if (eventRef.current?.status !== "live") break;
+          const deltaOptions = [-7, -5, -3, 4, 6, 8];
+          const rawDelta =
+            deltaOptions[Math.floor(Math.random() * deltaOptions.length)] ?? 4;
+          const bias = zone.stress_index >= 85 ? -6 : zone.stress_index <= 22 ? 6 : 0;
+          const nextStress = clampStress(zone.stress_index + rawDelta + bias, 10, 94);
+          if (nextStress === zone.stress_index) continue;
+
+          const { error } = await supabase
+            .from("zones")
+            .update({ stress_index: nextStress })
+            .eq("id", zone.id);
+
+          if (!error) {
+            setZoneTrends((prev) => ({
+              ...prev,
+              [zone.id]: nextStress > zone.stress_index ? "up" : "down",
+            }));
+            setZones((prev) =>
+              prev.map((z) =>
+                z.id === zone.id ? { ...z, stress_index: nextStress } : z,
+              ),
+            );
+            markHighlight(zone.id);
+          }
+        }
+      } finally {
+        inFlightDriftRef.current = false;
+      }
+    }, 3800);
+
+    // Alternate auto staff transfer & incoming pulse check every 13.5s
+    const actionTimer = window.setInterval(async () => {
+      if (inFlightActionRef.current) return;
+      if (eventRef.current?.status !== "live" || !userIdRef.current) return;
+
+      const list = zonesRef.current;
+      if (list.length === 0) return;
+
+      inFlightActionRef.current = true;
+      try {
+        const doTransfer = actionToggleRef.current % 2 === 0;
+        actionToggleRef.current += 1;
+
+        const sorted = [...list].sort((a, b) => a.stress_index - b.stress_index);
+        const [calmest] = sorted;
+        const busiest = sorted.length >= 2 ? sorted.at(-1) : undefined;
+
+        if (doTransfer && calmest && busiest && calmest.id !== busiest.id && calmest.staff_count >= 2) {
+          const nextSourceStaff = calmest.staff_count - 1;
+          const nextSourceStress = clampStress(calmest.stress_index + 5, 10, 94);
+          const nextTargetStaff = busiest.staff_count + 1;
+          const nextTargetStress = clampStress(busiest.stress_index - 10, 10, 94);
+
+          const [sRes, tRes] = await Promise.all([
+            supabase
+              .from("zones")
+              .update({ staff_count: nextSourceStaff, stress_index: nextSourceStress })
+              .eq("id", calmest.id),
+            supabase
+              .from("zones")
+              .update({ staff_count: nextTargetStaff, stress_index: nextTargetStress })
+              .eq("id", busiest.id),
+          ]);
+
+          if (!sRes.error && !tRes.error) {
+            setZones((prev) =>
+              prev.map((z) => {
+                if (z.id === calmest.id) {
+                  return { ...z, staff_count: nextSourceStaff, stress_index: nextSourceStress };
+                }
+                if (z.id === busiest.id) {
+                  return { ...z, staff_count: nextTargetStaff, stress_index: nextTargetStress };
+                }
+                return z;
+              }),
+            );
+            setZoneTrends((prev) => ({
+              ...prev,
+              [calmest.id]: "up",
+              [busiest.id]: "down",
+            }));
+            markHighlight(calmest.id);
+            markHighlight(busiest.id);
+
+            const { data: logData } = await supabase
+              .from("dispatch_logs")
+              .insert({
+                event_id: eventId,
+                zone_id: busiest.id,
+                action_type: "STAFF_DISPATCH",
+                details: `Auto-Flow moved 1 staff: ${calmest.name} → ${busiest.name}.`,
+                recovered_revenue_inr: busiest.stress_index >= 40 ? 500 : 0,
+              })
+              .select()
+              .single();
+
+            if (logData) {
+              const row = logData as LogRow;
+              setLogs((prev) =>
+                prev.some((l) => l.id === row.id) ? prev : [row, ...prev],
+              );
+            }
+
+            setAutoFlowBanner(`Moved 1 staff: ${calmest.name} → ${busiest.name}`);
+          }
+        } else {
+          // Cap open pulse checks at 3 so the feed never floods.
+          const openCount = reportsRef.current.filter((r) => r.status === "open").length;
+          const targetZone = busiest ?? calmest;
+          if (openCount < 3 && targetZone && userIdRef.current) {
+            const sample =
+              SIM_PULSE_MESSAGES[Math.floor(Math.random() * SIM_PULSE_MESSAGES.length)] ??
+              SIM_PULSE_MESSAGES[0];
+            if (sample) {
+              const { data: repData } = await supabase
+                .from("crowd_reports")
+                .insert({
+                  event_id: eventId,
+                  zone_id: targetZone.id,
+                  user_id: userIdRef.current,
+                  reporter_name: "Auto-Flow Pulse",
+                  report_type: sample.type,
+                  note: sample.note,
+                  status: "open",
+                })
+                .select()
+                .single();
+
+              if (repData) {
+                const row = repData as CrowdReport;
+                setReports((prev) =>
+                  prev.some((r) => r.id === row.id) ? prev : [row, ...prev],
+                );
+                setAutoFlowBanner(`New pulse check at ${targetZone.name}`);
+              }
+            }
+          }
+        }
+      } finally {
+        inFlightActionRef.current = false;
+      }
+    }, 13500);
+
+    return () => {
+      window.clearInterval(driftTimer);
+      window.clearInterval(actionTimer);
+    };
+  }, [autoFlowEnabled, currentUserId, userRole, event?.status, eventId]);
 
   const requireSession = async () => {
     const { data } = await supabase.auth.getSession();
@@ -374,8 +644,38 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     [reports],
   );
 
+  const recommendedActions = useMemo<RecommendedAction[]>(() => {
+    if (!event || event.status === "ended" || zones.length === 0) return [];
+    const sorted = [...zones].sort((a, b) => a.stress_index - b.stress_index);
+    const [calmest] = sorted;
+    const busiest = sorted.at(-1);
+    if (!busiest || busiest.stress_index < 45) return [];
+
+    const actions: RecommendedAction[] = [];
+    if (calmest && calmest.id !== busiest.id && calmest.staff_count >= 2) {
+      actions.push({
+        id: `transfer-${calmest.id}-${busiest.id}`,
+        kind: "transfer",
+        title: `Move 1 staff to ${busiest.name}`,
+        detail: `Pull from ${calmest.name} (${calmest.stress_index}% load) to ease ${busiest.stress_index}% load.`,
+        targetZoneId: busiest.id,
+        sourceZoneId: calmest.id,
+      });
+    }
+    actions.push({
+      id: `voucher-${busiest.id}`,
+      kind: "voucher",
+      title: `Send Voucher to calm ${busiest.name}`,
+      detail: `Divert peak traffic away from ${busiest.name} (${busiest.stress_index}% load).`,
+      targetZoneId: busiest.id,
+    });
+
+    return actions.filter((a) => !dismissedRecIds.includes(a.id)).slice(0, 2);
+  }, [event, zones, dismissedRecIds]);
+
   const isEnded = event?.status === "ended";
   const isOrganizer = userRole === "organizer";
+  const canAutoFlow = Boolean(event?.status === "live" && isOrganizer && currentUserId);
 
   const handleCopyCode = async () => {
     if (!event) return;
@@ -407,6 +707,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       setErrorMsg(error.message);
     } else {
       setEvent({ ...event, status: next });
+      if (next === "ended") setAutoFlowEnabled(false);
     }
     setBusyId(null);
   };
@@ -434,6 +735,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
       setErrorMsg(error.message);
     } else {
       setEvent({ ...event, status: "ended" });
+      setAutoFlowEnabled(false);
       setShowAddZone(false);
     }
     setBusyId(null);
@@ -522,6 +824,10 @@ function EventCommandPage({ eventId }: { eventId: string }) {
           : z,
       ),
     );
+    setZoneTrends((prev) => ({
+      ...prev,
+      [zone.id]: nextStress > zone.stress_index ? "up" : "down",
+    }));
 
     const estRecovery = delta > 0 && zone.stress_index >= 40 ? 400 : 0;
     await pushLog(
@@ -533,7 +839,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     setBusyId(null);
   };
 
-  const handleFlashVoucher = async (zone: ZoneRow) => {
+  const handleSendVoucher = async (zone: ZoneRow) => {
     if (isEnded) return;
     if (!(await requireSession())) return;
     setErrorMsg(null);
@@ -556,20 +862,21 @@ function EventCommandPage({ eventId }: { eventId: string }) {
         z.id === zone.id ? { ...z, stress_index: nextStress } : z,
       ),
     );
+    setZoneTrends((prev) => ({ ...prev, [zone.id]: "down" }));
 
     await pushLog(
       zone.id,
       "FLASH_VOUCHER",
-      `Triggered flash voucher diversion from ${zone.name} (est. demo recovery).`,
+      `Sent voucher diversion from ${zone.name} (est. demo recovery).`,
       1200,
     );
     setBusyId(null);
   };
 
-  const handleTransfer = async () => {
+  const executeTransfer = async (sourceId: string, targetId: string) => {
     if (isEnded) return;
-    const source = zones.find((z) => z.id === fromZoneId);
-    const target = zones.find((z) => z.id === toZoneId);
+    const source = zones.find((z) => z.id === sourceId);
+    const target = zones.find((z) => z.id === targetId);
     if (!source || !target || source.id === target.id) return;
     if (source.staff_count < 1) {
       setErrorMsg(`${source.name} has no staff left to transfer.`);
@@ -612,15 +919,35 @@ function EventCommandPage({ eventId }: { eventId: string }) {
         return z;
       }),
     );
+    setZoneTrends((prev) => ({
+      ...prev,
+      [source.id]: "up",
+      [target.id]: "down",
+    }));
 
     const estRecovery = target.stress_index >= 40 ? 500 : 0;
     await pushLog(
       target.id,
       "STAFF_DISPATCH",
-      `Transferred 1 staff: ${source.name} -> ${target.name}.`,
+      `Transferred 1 staff: ${source.name} → ${target.name}.`,
       estRecovery,
     );
+    setAutoFlowBanner(`Moved 1 staff: ${source.name} → ${target.name}`);
     setBusyId(null);
+  };
+
+  const handleTransfer = async () => {
+    await executeTransfer(fromZoneId, toZoneId);
+  };
+
+  const handleApplyRecommendation = async (rec: RecommendedAction) => {
+    if (rec.kind === "voucher") {
+      const target = zones.find((z) => z.id === rec.targetZoneId);
+      if (target) await handleSendVoucher(target);
+    } else if (rec.sourceZoneId) {
+      await executeTransfer(rec.sourceZoneId, rec.targetZoneId);
+    }
+    setDismissedRecIds((prev) => (prev.includes(rec.id) ? prev : [...prev, rec.id]));
   };
 
   const handleAddZone = async (e: React.FormEvent) => {
@@ -684,22 +1011,48 @@ function EventCommandPage({ eventId }: { eventId: string }) {
     setBusyId(null);
   };
 
-  const handleReportStatus = async (reportId: string, nextStatus: CrowdReportStatus) => {
+  const handleReportStatus = async (report: CrowdReport, nextStatus: CrowdReportStatus) => {
     if (!(await requireSession())) return;
     setErrorMsg(null);
-    setBusyId(`report-${reportId}`);
+    setBusyId(`report-${report.id}`);
     const { error } = await supabase
       .from("crowd_reports")
       .update({ status: nextStatus })
-      .eq("id", reportId);
+      .eq("id", report.id);
 
     if (error) {
       setErrorMsg(error.message);
-    } else {
-      setReports((prev) =>
-        prev.map((r) => (r.id === reportId ? { ...r, status: nextStatus } : r)),
-      );
+      setBusyId(null);
+      return;
     }
+
+    setReports((prev) =>
+      prev.map((r) => (r.id === report.id ? { ...r, status: nextStatus } : r)),
+    );
+
+    // Calming effect when organizers acknowledge or resolve a live pulse check.
+    if (event?.status === "live") {
+      const targetZone = zones.find((z) => z.id === report.zone_id);
+      if (targetZone) {
+        const drop = nextStatus === "resolved" ? 8 : 4;
+        const nextStress = clampStress(targetZone.stress_index - drop, 10, 94);
+        if (nextStress !== targetZone.stress_index) {
+          const { error: zErr } = await supabase
+            .from("zones")
+            .update({ stress_index: nextStress })
+            .eq("id", targetZone.id);
+          if (!zErr) {
+            setZones((prev) =>
+              prev.map((z) =>
+                z.id === targetZone.id ? { ...z, stress_index: nextStress } : z,
+              ),
+            );
+            setZoneTrends((prev) => ({ ...prev, [targetZone.id]: "down" }));
+          }
+        }
+      }
+    }
+
     setBusyId(null);
   };
 
@@ -822,6 +1175,28 @@ function EventCommandPage({ eventId }: { eventId: string }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {canAutoFlow && (
+                <button
+                  type="button"
+                  onClick={() => setAutoFlowEnabled((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-mono transition ${
+                    autoFlowEnabled
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                      : "border-[#26262B] bg-[#0D0D0F] text-zinc-300 hover:border-zinc-500"
+                  }`}
+                >
+                  {autoFlowEnabled ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5" /> Auto-Flow: Active
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5" /> Auto-Flow: Paused
+                    </>
+                  )}
+                </button>
+              )}
+
               {isEnded ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-500/40 bg-zinc-500/15 text-xs font-mono uppercase text-zinc-200 select-none">
                   <Lock className="w-3.5 h-3.5 text-zinc-400" /> Ended — Locked
@@ -922,6 +1297,22 @@ function EventCommandPage({ eventId }: { eventId: string }) {
           </div>
         </header>
 
+        {autoFlowBanner && !isEnded && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+            <span className="inline-flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              {autoFlowBanner}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAutoFlowBanner(null)}
+              className="text-[11px] font-mono text-emerald-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {isEnded && (
           <div className="flex items-center gap-2 rounded-lg border border-zinc-500/30 bg-zinc-500/10 p-3 text-xs text-zinc-300">
             <Lock className="w-4 h-4 shrink-0 text-zinc-400" />
@@ -954,6 +1345,59 @@ function EventCommandPage({ eventId }: { eventId: string }) {
           </div>
         )}
 
+        {/* Live Recommended Actions Strip */}
+        {recommendedActions.length > 0 && (
+          <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {recommendedActions.map((rec) => (
+              <div
+                key={rec.id}
+                className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  rec.kind === "voucher"
+                    ? "bg-blue-500/10 border-blue-500/30"
+                    : "bg-[#141417] border-[#8B5CF6]/40"
+                }`}
+              >
+                <div className="space-y-1 min-w-0">
+                  <p
+                    className={`text-[10px] font-mono uppercase flex items-center gap-1.5 ${
+                      rec.kind === "voucher" ? "text-blue-300" : "text-[#C4B5FD]"
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3" /> Recommended Action
+                  </p>
+                  <p className="text-sm font-medium text-white">{rec.title}</p>
+                  <p className="text-xs text-zinc-300">{rec.detail}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busyId !== null}
+                    onClick={() => handleApplyRecommendation(rec)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-50 transition ${
+                      rec.kind === "voucher"
+                        ? "bg-blue-600 hover:bg-blue-500 text-white border border-blue-400/30"
+                        : "bg-[#8B5CF6] hover:bg-[#7C3AED] text-white"
+                    }`}
+                  >
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDismissedRecIds((prev) =>
+                        prev.includes(rec.id) ? prev : [...prev, rec.id],
+                      )
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-[#26262B] bg-[#0D0D0F] text-xs text-zinc-400 hover:text-white transition"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
         <main className="grid grid-cols-1 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] gap-6">
           {/* Left: Broadcast, Zones & Staff Reallocation */}
           <section className="space-y-4">
@@ -971,8 +1415,8 @@ function EventCommandPage({ eventId }: { eventId: string }) {
               {!isEnded && (
                 <form onSubmit={handlePublishAnnouncement} className="space-y-2.5">
                   <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
+                    <textarea
+                      rows={2}
                       maxLength={280}
                       value={broadcastMsg}
                       onChange={(e) => setBroadcastMsg(e.target.value)}
@@ -984,18 +1428,24 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                       onChange={(e) =>
                         setBroadcastSeverity(e.target.value as AnnouncementSeverity)
                       }
-                      className="bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                      className="sm:w-44 h-fit bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
                     >
-                      <option value="info">Info</option>
+                      <option value="info">Info (Mandatory)</option>
                       <option value="warning">Warning</option>
                       <option value="urgent">Urgent</option>
                     </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono text-zinc-500">
+                      {broadcastMsg.length}/280 chars
+                      {broadcastSeverity === "info" ? " · Attendees cannot dismiss Info banners" : ""}
+                    </span>
                     <button
                       type="submit"
                       disabled={busyId === "broadcast" || !broadcastMsg.trim()}
-                      className="px-3.5 py-2 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-50 text-xs font-medium transition shrink-0"
+                      className="px-4 py-2 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-50 text-xs font-medium transition shrink-0"
                     >
-                      {busyId === "broadcast" ? "Sending..." : "Pin Live"}
+                      {busyId === "broadcast" ? "Saving..." : "Save & Broadcast"}
                     </button>
                   </div>
                 </form>
@@ -1196,10 +1646,14 @@ function EventCommandPage({ eventId }: { eventId: string }) {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {zones.map((z) => {
                   const tone = stressTone(z.stress_index);
+                  const trend = zoneTrends[z.id];
+                  const isHighlighted = Boolean(highlightedZones[z.id]);
                   return (
                     <div
                       key={z.id}
-                      className="bg-[#141417] border border-[#26262B] rounded-xl p-4 space-y-4"
+                      className={`bg-[#141417] border rounded-xl p-4 space-y-4 transition-all duration-700 ${
+                        isHighlighted ? "border-emerald-400/60" : "border-[#26262B]"
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -1209,15 +1663,17 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                           <h3 className="text-base font-semibold">{z.name}</h3>
                         </div>
                         <span
-                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border ${tone.badge}`}
+                          className={`inline-flex items-center gap-1 text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border ${tone.badge}`}
                         >
+                          {trend === "up" && <ArrowUp className="w-2.5 h-2.5" />}
+                          {trend === "down" && <ArrowDown className="w-2.5 h-2.5" />}
                           {tone.label} ({z.stress_index})
                         </span>
                       </div>
 
                       <div className="h-2 rounded-full bg-[#0D0D0F] overflow-hidden">
                         <div
-                          className={`h-full transition-all ${tone.bar}`}
+                          className={`h-full transition-all duration-700 ${tone.bar}`}
                           style={{ width: `${Math.min(100, Math.max(0, z.stress_index))}%` }}
                         />
                       </div>
@@ -1250,10 +1706,10 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                         <button
                           type="button"
                           disabled={isEnded || busyId === z.id}
-                          onClick={() => handleFlashVoucher(z)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs transition"
+                          onClick={() => handleSendVoucher(z)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-400/30 bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium transition"
                         >
-                          <Ticket className="w-3.5 h-3.5" /> Flash Voucher
+                          <Ticket className="w-3.5 h-3.5" /> Send Voucher
                         </button>
                       </div>
                     </div>
@@ -1319,7 +1775,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                               <button
                                 type="button"
                                 disabled={busyId === `report-${rep.id}`}
-                                onClick={() => handleReportStatus(rep.id, "acknowledged")}
+                                onClick={() => handleReportStatus(rep, "acknowledged")}
                                 className="px-2.5 py-1 rounded border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-[10px] font-mono uppercase text-amber-300 transition"
                               >
                                 Acknowledge
@@ -1328,7 +1784,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                             <button
                               type="button"
                               disabled={busyId === `report-${rep.id}`}
-                              onClick={() => handleReportStatus(rep.id, "resolved")}
+                              onClick={() => handleReportStatus(rep, "resolved")}
                               className="px-2.5 py-1 rounded border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-[10px] font-mono uppercase text-emerald-300 transition"
                             >
                               Resolve
@@ -1356,7 +1812,7 @@ function EventCommandPage({ eventId }: { eventId: string }) {
               <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
                 {logs.length === 0 ? (
                   <p className="text-xs text-zinc-500 py-6 text-center">
-                    No dispatches yet. Adjust zone staff or trigger a flash voucher to log an action.
+                    No dispatches yet. Adjust zone staff or send a voucher to log an action.
                   </p>
                 ) : (
                   logs.map((log) => (
@@ -1368,11 +1824,11 @@ function EventCommandPage({ eventId }: { eventId: string }) {
                         <span
                           className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
                             log.action_type === "FLASH_VOUCHER"
-                              ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                              ? "border-blue-500/40 bg-blue-500/15 text-blue-300"
                               : "border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[#C4B5FD]"
                           }`}
                         >
-                          {log.action_type}
+                          {log.action_type === "FLASH_VOUCHER" ? "VOUCHER" : log.action_type}
                         </span>
                         {Number(log.recovered_revenue_inr) > 0 && (
                           <span className="text-[11px] font-mono text-emerald-400">

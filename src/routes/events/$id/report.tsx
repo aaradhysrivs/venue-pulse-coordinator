@@ -136,7 +136,7 @@ function EventReportPage({ eventId }: { eventId: string }) {
     const zoneText = stats.peakZone
       ? `Highest load occurred at ${stats.peakZone.name} (peak stress ${stats.peakZone.stress_index}/100).`
       : "Zone telemetry was recorded normally throughout the event.";
-    return `${event.title} at ${event.venue} served an estimated ${event.expected_attendance.toLocaleString()} attendees. ${zoneText} CrowdPulse executed ${stats.totalDispatches} staff dispatches and triggered ${stats.totalVouchers} Flash QR voucher nudges, protecting approximately ₹${stats.totalRecovered.toLocaleString()} in vendor revenue.`;
+    return `${event.title} at ${event.venue} served an estimated ${event.expected_attendance.toLocaleString()} attendees. ${zoneText} CrowdPulse executed ${stats.totalDispatches} staff dispatches and triggered ${stats.totalVouchers} voucher nudges, protecting approximately ₹${stats.totalRecovered.toLocaleString()} in vendor revenue.`;
   }, [event, stats]);
 
   const exportCsv = () => {
@@ -240,13 +240,13 @@ function EventReportPage({ eventId }: { eventId: string }) {
             <p className="text-[11px] font-mono text-zinc-400 uppercase">Staff Dispatches</p>
             <p className="text-2xl font-semibold mt-1">{stats.totalDispatches}</p>
           </div>
-          <div className="bg-[#141417] border border-[#26262B] rounded-xl p-4">
-            <p className="text-[11px] font-mono text-zinc-400 uppercase">Flash QR Nudges</p>
-            <p className="text-2xl font-semibold mt-1">{stats.totalVouchers}</p>
+          <div className="bg-[#141417] border border-blue-500/30 rounded-xl p-4">
+            <p className="text-[11px] font-mono text-blue-300 uppercase">Voucher Nudges</p>
+            <p className="text-2xl font-semibold text-blue-400 mt-1">{stats.totalVouchers}</p>
           </div>
-          <div className="bg-[#141417] border border-[#26262B] rounded-xl p-4">
-            <p className="text-[11px] font-mono text-zinc-400 uppercase">Vouchers Claimed</p>
-            <p className="text-2xl font-semibold text-amber-300 mt-1">
+          <div className="bg-[#141417] border border-blue-500/30 rounded-xl p-4">
+            <p className="text-[11px] font-mono text-blue-300 uppercase">Vouchers Claimed</p>
+            <p className="text-2xl font-semibold text-blue-300 mt-1">
               {claimsAvailable ? totalClaims : "—"}
             </p>
           </div>
@@ -391,10 +391,18 @@ function EventReportPage({ eventId }: { eventId: string }) {
                   className="audit-log-row flex flex-col sm:flex-row sm:items-center justify-between gap-1 bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3.5 py-2.5 text-xs"
                 >
                   <div className="space-y-0.5">
-                    <span className="font-mono text-[#8B5CF6] mr-2">[{l.action_type}]</span>
+                    <span
+                      className={`font-mono mr-2 px-1.5 py-0.5 rounded border text-[10px] ${
+                        l.action_type === "FLASH_VOUCHER"
+                          ? "border-blue-500/40 bg-blue-500/15 text-blue-300"
+                          : "border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[#C4B5FD]"
+                      }`}
+                    >
+                      {l.action_type === "FLASH_VOUCHER" ? "VOUCHER" : l.action_type}
+                    </span>
                     <span className="text-zinc-300">{l.details || "Action recorded"}</span>
                     {claimsAvailable && l.action_type === "FLASH_VOUCHER" && (
-                      <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-[10px] font-mono text-amber-300">
+                      <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded border border-blue-500/40 bg-blue-500/15 text-[10px] font-mono text-blue-300">
                         {claimCount} claimed
                       </span>
                     )}

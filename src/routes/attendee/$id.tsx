@@ -169,6 +169,8 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
 
   // Pulse check reporting state
   const [pulseNotes, setPulseNotes] = useState<Record<string, string>>({});
+  const [selectedPulseTypes, setSelectedPulseTypes] = useState<Record<string, CrowdReportType>>({});
+  const [pulseSavedNotice, setPulseSavedNotice] = useState<Record<string, string>>({});
   const [cooldowns, setCooldowns] = useState<Record<string, number>>({});
   const [sendingPulseKey, setSendingPulseKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -441,7 +443,6 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
               prev.includes(row.zone_id) ? prev : [...prev, row.zone_id],
             );
           } else if (payload.eventType === "DELETE") {
-            // Re-fetch user's saved zones instead of assuming payload.old.zone_id is populated.
             void supabase
               .from("attendee_saved_zones")
               .select("zone_id")
@@ -568,7 +569,11 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
     setClaimedCodes((prev) => ({ ...prev, [logId]: code }));
   };
 
-  const handlePulseReport = async (zone: ZoneRow, reportType: CrowdReportType) => {
+  const submitPulseReport = async (
+    zone: ZoneRow,
+    reportType: CrowdReportType,
+    requireNote: boolean,
+  ) => {
     setActionMsg(null);
 
     if (!currentUserId) {
@@ -576,11 +581,17 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
       return;
     }
 
+    const note = (pulseNotes[zone.id] ?? "").trim();
+    if (requireNote && !note) {
+      setActionMsg("Type a short comment before clicking Save Comment.");
+      return;
+    }
+
     const cooldownUntil = cooldowns[zone.id] ?? 0;
     if (cooldownUntil > Date.now()) return;
 
-    setSendingPulseKey(`${zone.id}:${reportType}`);
-    const note = (pulseNotes[zone.id] ?? "").trim();
+    setSelectedPulseTypes((prev) => ({ ...prev, [zone.id]: reportType }));
+    setSendingPulseKey(`${zone.id}:${requireNote ? "comment" : reportType}`);
 
     const { error } = await supabase.from("crowd_reports").insert({
       event_id: eventId,
@@ -601,7 +612,11 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
 
     setCooldowns((prev) => ({ ...prev, [zone.id]: Date.now() + 30_000 }));
     setPulseNotes((prev) => ({ ...prev, [zone.id]: "" }));
-    setActionMsg(`Pulse check sent for ${zone.name}. Thank you!`);
+    setPulseSavedNotice((prev) => ({
+      ...prev,
+      [zone.id]: `Saved at ${new Date().toLocaleTimeString()}`,
+    }));
+    setActionMsg(`Pulse check saved for ${zone.name}. Thank you!`);
   };
 
   const handleSubmitFeedback = async (e: React.FormEvent) => {
@@ -639,7 +654,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
     }
 
     setHasExistingFeedback(true);
-    setFeedbackStatus("Feedback saved — thank you for rating this event!");
+    setFeedbackStatus(`Saved at ${new Date().toLocaleTimeString()} — thank you!`);
   };
 
   const sortedZones = useMemo(
@@ -654,10 +669,13 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
     [zones],
   );
 
+  // Mandatory "info" announcements can NEVER be dismissed or suppressed.
   const visibleAnnouncements = useMemo(
     () =>
       announcements.filter(
-        (a) => a.is_active && !dismissedAnnouncementIds.includes(a.id),
+        (a) =>
+          a.is_active &&
+          (a.severity === "info" || !dismissedAnnouncementIds.includes(a.id)),
       ),
     [announcements, dismissedAnnouncementIds],
   );
@@ -775,6 +793,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
         {visibleAnnouncements.length > 0 && (
           <div className="space-y-2">
             {visibleAnnouncements.map((item) => {
+              const isMandatory = item.severity === "info";
               const meta = SEVERITY_META[item.severity] ?? SEVERITY_META.info;
               return (
                 <div
@@ -787,23 +806,29 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                       <span
                         className={`inline-block px-2 py-0.5 rounded border text-[10px] font-mono uppercase ${meta.badge}`}
                       >
-                        {meta.label} Broadcast
+                        {isMandatory ? "Info · Mandatory" : `${meta.label} Broadcast`}
                       </span>
                       <p className="text-sm text-white">{item.message}</p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    aria-label="Dismiss announcement"
-                    onClick={() =>
-                      setDismissedAnnouncementIds((prev) =>
-                        prev.includes(item.id) ? prev : [...prev, item.id],
-                      )
-                    }
-                    className="p-1 rounded hover:bg-white/10 text-zinc-300 hover:text-white shrink-0"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  {isMandatory ? (
+                    <span className="shrink-0 px-2 py-0.5 rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[10px] font-mono uppercase text-[#C4B5FD]">
+                      Mandatory
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label="Dismiss announcement"
+                      onClick={() =>
+                        setDismissedAnnouncementIds((prev) =>
+                          prev.includes(item.id) ? prev : [...prev, item.id],
+                        )
+                      }
+                      className="p-1 rounded hover:bg-white/10 text-zinc-300 hover:text-white shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -856,9 +881,9 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                   <p className="text-[10px] font-mono uppercase text-zinc-400">Zones Tracked</p>
                   <p className="text-xl font-semibold mt-1">{zones.length}</p>
                 </div>
-                <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
-                  <p className="text-[10px] font-mono uppercase text-zinc-400">Flash Vouchers</p>
-                  <p className="text-xl font-semibold mt-1 text-amber-300">{vouchers.length}</p>
+                <div className="rounded-lg border border-blue-500/30 bg-blue-500/10 p-3">
+                  <p className="text-[10px] font-mono uppercase text-blue-300">Vouchers</p>
+                  <p className="text-xl font-semibold mt-1 text-blue-400">{vouchers.length}</p>
                 </div>
                 <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
                   <p className="text-[10px] font-mono uppercase text-zinc-400">Saved Spots</p>
@@ -944,8 +969,8 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                       {feedbackSaving
                         ? "Saving..."
                         : hasExistingFeedback
-                          ? "Update Feedback"
-                          : "Submit Feedback"}
+                          ? "Save"
+                          : "Save Comment"}
                     </button>
                     {feedbackStatus && (
                       <span className="text-xs text-emerald-400">{feedbackStatus}</span>
@@ -974,25 +999,25 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                 <strong>{busiestZone.name}</strong> is crowded right now (stress{" "}
                 {busiestZone.stress_index}) — try <strong>{calmestZone.name}</strong>{" "}
                 {vouchers.length > 0
-                  ? "or claim a live flash voucher below."
+                  ? "or claim a live voucher below."
                   : "for a faster experience."}
               </p>
             </div>
           </section>
         )}
 
-        {/* Live Flash Voucher Wallet */}
-        <section className="bg-[#141417] border border-[#26262B] rounded-xl p-5 space-y-3">
+        {/* Voucher Wallet (Blue Palette) */}
+        <section className="bg-[#141417] border border-blue-500/30 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-mono uppercase tracking-wider text-zinc-200 flex items-center gap-2">
-              <Ticket className="w-4 h-4 text-amber-400" /> Live Flash Voucher Wallet
+            <h2 className="text-sm font-mono uppercase tracking-wider text-blue-300 flex items-center gap-2">
+              <Ticket className="w-4 h-4 text-blue-400" /> Voucher Wallet
             </h2>
             <span className="text-xs font-mono text-zinc-500">{vouchers.length} issued</span>
           </div>
 
           {vouchers.length === 0 ? (
             <p className="text-xs text-zinc-500 py-3">
-              No flash vouchers active yet. New offers appear here live the moment organizers release them.
+              No vouchers active yet. New offers appear here live the moment organizers release them.
             </p>
           ) : (
             <div className="space-y-2.5">
@@ -1002,11 +1027,11 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                 return (
                   <div
                     key={voucher.id}
-                    className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className="rounded-lg border border-blue-500/30 bg-blue-500/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="space-y-1 min-w-0">
-                      <p className="text-xs font-mono uppercase text-amber-300">
-                        Flash Diversion Pass{originZone ? ` · ${originZone}` : ""}
+                      <p className="text-xs font-mono uppercase text-blue-300">
+                        Voucher Offer{originZone ? ` · ${originZone}` : ""}
                       </p>
                       <p className="text-xs text-zinc-200">
                         {voucher.details ?? "Fast-track venue offer available now."}
@@ -1017,8 +1042,8 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                     </div>
 
                     {claimedCode ? (
-                      <div className="shrink-0 rounded-lg border border-emerald-500/40 bg-[#0D0D0F] px-3 py-2 text-center">
-                        <p className="text-[9px] font-mono uppercase text-emerald-400">
+                      <div className="shrink-0 rounded-lg border border-blue-500/40 bg-[#0D0D0F] px-3 py-2 text-center">
+                        <p className="text-[9px] font-mono uppercase text-blue-300">
                           Claimed Pass
                         </p>
                         <p className="text-sm font-mono font-bold tracking-widest text-white">
@@ -1030,7 +1055,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                         type="button"
                         disabled={claimingId === voucher.id}
                         onClick={() => handleClaimVoucher(voucher.id)}
-                        className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-[#0D0D0F] text-xs font-semibold transition"
+                        className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 border border-blue-400/30 disabled:opacity-60 text-white text-xs font-semibold transition"
                       >
                         <Ticket className="w-3.5 h-3.5" />
                         {claimingId === voucher.id ? "Claiming..." : "Claim Pass"}
@@ -1087,6 +1112,9 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                 const crowd = zoneCrowdInfo(zone.stress_index);
                 const isFastest = calmestZone?.id === zone.id && event.status !== "ended";
                 const isSaved = savedZoneIds.includes(zone.id);
+                const selectedType = selectedPulseTypes[zone.id] ?? "queue_packed";
+                const noteValue = pulseNotes[zone.id] ?? "";
+                const savedNotice = pulseSavedNotice[zone.id];
                 const cooldownLeft = Math.max(
                   0,
                   Math.ceil(((cooldowns[zone.id] ?? 0) - nowMs) / 1000),
@@ -1133,7 +1161,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
 
                     <div className="h-1.5 rounded-full bg-[#0D0D0F] overflow-hidden">
                       <div
-                        className={`h-full transition-all ${crowd.bar}`}
+                        className={`h-full transition-all duration-700 ${crowd.bar}`}
                         style={{ width: `${Math.min(100, Math.max(0, zone.stress_index))}%` }}
                       />
                     </div>
@@ -1148,10 +1176,10 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                     </div>
 
                     {event.status !== "ended" && (
-                      <div className="pt-2 border-t border-[#26262B] space-y-2">
+                      <div className="pt-2 border-t border-[#26262B] space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[10px] font-mono uppercase text-zinc-500">
-                            Pulse Check
+                            Pulse Check · Tag: {REPORT_TYPE_META[selectedType].label}
                           </span>
                           {cooldownLeft > 0 && (
                             <span className="text-[10px] font-mono text-amber-300">
@@ -1159,31 +1187,56 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                             </span>
                           )}
                         </div>
-                        <input
-                          type="text"
-                          value={pulseNotes[zone.id] ?? ""}
-                          onChange={(e) =>
-                            setPulseNotes((prev) => ({ ...prev, [zone.id]: e.target.value }))
-                          }
-                          placeholder="Optional short note (e.g. near counter 2)..."
-                          className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#8B5CF6]"
-                        />
+
                         <div className="flex flex-wrap gap-1.5">
                           {PULSE_TYPES.map((type) => {
                             const meta = REPORT_TYPE_META[type];
                             const sending = sendingPulseKey === `${zone.id}:${type}`;
+                            const active = selectedType === type;
                             return (
                               <button
                                 key={type}
                                 type="button"
                                 disabled={cooldownLeft > 0 || sending}
-                                onClick={() => handlePulseReport(zone, type)}
-                                className={`px-2.5 py-1 rounded-full border text-[11px] font-medium disabled:opacity-40 disabled:cursor-not-allowed transition ${meta.badge}`}
+                                onClick={() => submitPulseReport(zone, type, false)}
+                                className={`px-2.5 py-1 rounded-full border text-[11px] font-medium disabled:opacity-40 disabled:cursor-not-allowed transition ${
+                                  active ? `${meta.badge} ring-1 ring-white/30` : meta.badge
+                                }`}
                               >
                                 {sending ? "Sending..." : meta.label}
                               </button>
                             );
                           })}
+                        </div>
+
+                        <input
+                          type="text"
+                          value={noteValue}
+                          onChange={(e) =>
+                            setPulseNotes((prev) => ({ ...prev, [zone.id]: e.target.value }))
+                          }
+                          placeholder="Add a comment (e.g. near counter 2)..."
+                          className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                        />
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={
+                              cooldownLeft > 0 ||
+                              !noteValue.trim() ||
+                              sendingPulseKey === `${zone.id}:comment`
+                            }
+                            onClick={() => submitPulseReport(zone, selectedType, true)}
+                            className="px-3.5 py-1.5 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white transition"
+                          >
+                            {sendingPulseKey === `${zone.id}:comment`
+                              ? "Saving..."
+                              : "Save Comment"}
+                          </button>
+                          {savedNotice && (
+                            <span className="text-[11px] text-emerald-400">{savedNotice}</span>
+                          )}
                         </div>
                       </div>
                     )}
