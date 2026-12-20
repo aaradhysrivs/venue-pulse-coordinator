@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { motion } from "motion/react";
 import {
   AlertCircle,
   Plus,
@@ -13,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AuthControls } from "@/components/AuthControls";
+import { SpotlightCard } from "@/components/fx/SpotlightCard";
 import {
   deleteEventWithDependents,
   isDemoEvent,
@@ -127,18 +129,32 @@ function EventsPage() {
   const filtered = filter === "all" ? events : events.filter((e) => e.status === filter);
   const isAttendee = role === "attendee";
 
-  const badgeStyles: Record<EventStatus, string> = {
-    live: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-    upcoming: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-    ended: "bg-zinc-500/15 text-zinc-400 border-zinc-500/30",
-  };
+  const badgeStyles: Record<EventStatus, string> = isAttendee
+    ? {
+        live: "bg-emerald-50 text-emerald-700 border-emerald-200",
+        upcoming: "bg-amber-50 text-amber-700 border-amber-200",
+        ended: "bg-slate-100 text-slate-600 border-slate-200",
+      }
+    : {
+        live: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+        upcoming: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+        ended: "bg-zinc-500/15 text-zinc-400 border-zinc-500/30",
+      };
 
   return (
-    <div className="min-h-screen bg-[#0D0D0F] text-white p-6 md:p-10">
+    <div
+      className={`min-h-screen bg-transparent p-6 md:p-10 transition-colors duration-500 ${
+        isAttendee ? "text-[#0F172A]" : "text-white"
+      }`}
+    >
       <div className="max-w-6xl mx-auto space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <p className="text-xs font-mono tracking-widest text-[#8B5CF6] uppercase">
+            <p
+              className={`text-xs font-mono tracking-widest uppercase ${
+                isAttendee ? "text-[#0D9488]" : "text-[#8B5CF6]"
+              }`}
+            >
               {isAttendee ? "CrowdPulse // Live Crowd Companion" : "CrowdPulse // Events Hub"}
             </p>
             <h1 className="text-3xl font-semibold tracking-tight mt-1">
@@ -170,11 +186,13 @@ function EventsPage() {
         </div>
 
         {isAttendee && (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex items-start gap-3">
-            <Compass className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+          <div className="rounded-2xl border border-white/80 bg-white/75 backdrop-blur-xl p-4 flex items-start gap-3 shadow-lg shadow-slate-200/50">
+            <div className="p-2 rounded-lg bg-teal-50 border border-teal-100 shrink-0">
+              <Compass className="w-5 h-5 text-[#0D9488]" />
+            </div>
             <div className="space-y-1">
-              <p className="text-sm font-medium text-white">Live Crowd Companion</p>
-              <p className="text-xs text-zinc-300">
+              <p className="text-sm font-semibold text-[#0F172A]">Live Crowd Companion</p>
+              <p className="text-xs text-[#475569]">
                 Open any event below to find the shortest queues, claim live vouchers,
                 bookmark your favorite spots, and view past event recaps.
               </p>
@@ -183,34 +201,68 @@ function EventsPage() {
         )}
 
         {errorMsg && (
-          <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+          <div
+            className={`flex items-start gap-2 rounded-lg border p-3 text-xs ${
+              isAttendee
+                ? "border-red-200 bg-red-50 text-red-700"
+                : "border-red-500/30 bg-red-500/10 text-red-300"
+            }`}
+          >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{errorMsg}</span>
           </div>
         )}
 
+        {/* Status Filter Tabs with shared-element spring pill */}
         <div className="flex gap-2 flex-wrap">
-          {(["all", "live", "upcoming", "ended"] as const).map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setFilter(tab)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-mono uppercase border transition ${
-                filter === tab
-                  ? "bg-[#8B5CF6]/15 border-[#8B5CF6] text-white"
-                  : "bg-[#141417] border-[#26262B] text-zinc-400 hover:text-white"
-              }`}
-            >
-              {tab === "all" ? "All Events" : tab}
-            </button>
-          ))}
+          {(["all", "live", "upcoming", "ended"] as const).map((tab) => {
+            const active = filter === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setFilter(tab)}
+                className={`relative px-3.5 py-1.5 rounded-lg text-xs font-mono uppercase border transition-colors ${
+                  active
+                    ? isAttendee
+                      ? "border-teal-500/40 text-teal-800"
+                      : "border-[#8B5CF6] text-white"
+                    : isAttendee
+                      ? "bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:text-[#0F172A]"
+                      : "bg-[#141417] border-[#26262B] text-zinc-400 hover:text-white"
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="events-filter-pill"
+                    transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                    className={`absolute inset-0 rounded-[7px] -z-0 ${
+                      isAttendee ? "bg-teal-50" : "bg-[#8B5CF6]/20"
+                    }`}
+                  />
+                )}
+                <span className="relative z-10">{tab === "all" ? "All Events" : tab}</span>
+              </button>
+            );
+          })}
         </div>
 
         {loading ? (
-          <p className="text-sm text-zinc-400 font-mono">Loading events...</p>
+          <p className={`text-sm font-mono ${isAttendee ? "text-[#475569]" : "text-zinc-400"}`}>
+            Loading events...
+          </p>
         ) : filtered.length === 0 ? (
-          <div className="bg-[#141417] border border-[#26262B] rounded-xl p-10 text-center space-y-3">
-            <p className="text-zinc-300 font-medium">No events found in this view.</p>
-            <p className="text-xs text-zinc-500">
+          <div
+            className={`border rounded-xl p-10 text-center space-y-3 ${
+              isAttendee
+                ? "bg-[#FFFFFF] border-[#E2E8F0] shadow-sm"
+                : "bg-[#141417] border-[#26262B]"
+            }`}
+          >
+            <p className={`font-medium ${isAttendee ? "text-[#0F172A]" : "text-zinc-300"}`}>
+              No events found in this view.
+            </p>
+            <p className={`text-xs ${isAttendee ? "text-[#475569]" : "text-zinc-500"}`}>
               {isAttendee
                 ? "Check back soon for live events and crowd guidance."
                 : "Register your first fest or expo, or launch the moving Live Demo event."}
@@ -231,19 +283,38 @@ function EventsPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filtered.map((ev) => {
+            {filtered.map((ev, index) => {
               const targetHref = isAttendee
                 ? `/attendee/${ev.id}`
                 : ev.status === "ended"
                   ? `/events/${ev.id}/report`
                   : `/events/${ev.id}`;
+              const isLiveDemo = ev.status === "live" && isDemoEvent(ev);
 
               return (
-                <div
+                <motion.div
                   key={ev.id}
-                  className="bg-[#141417] border border-[#26262B] rounded-xl p-5 flex flex-col justify-between space-y-5 hover:border-zinc-600 transition"
+                  layout
+                  initial={{ opacity: 1, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    duration: 0.3,
+                    delay: Math.min(index * 0.04, 0.24),
+                    ease: "easeOut",
+                  }}
                 >
-                  <div className="space-y-3">
+                  <SpotlightCard
+                    tone={isAttendee ? "light" : "dark"}
+                    shimmer={isLiveDemo && !isAttendee}
+                    className={`h-full border p-5 flex flex-col justify-between space-y-5 backdrop-blur-xl transition-colors duration-300 ${
+                      isLiveDemo && !isAttendee ? "border-emerald-500/50" : ""
+                    } ${
+                      isAttendee
+                        ? "bg-white/75 border-white/80 hover:border-teal-400 shadow-lg shadow-slate-200/50"
+                        : "bg-[#12131A]/75 border-white/10 hover:border-white/25 shadow-xl shadow-black/30"
+                    }`}
+                  >
+                  <div className="relative z-10 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
@@ -256,9 +327,19 @@ function EventsPage() {
                           {ev.status === "ended" && <CheckCircle2 className="w-3 h-3" />}
                           {ev.status}
                         </span>
-                        {ev.status === "live" && isDemoEvent(ev) && (
-                          <span className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        {isLiveDemo && (
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border ${
+                              isAttendee
+                                ? "border-teal-200 bg-teal-50 text-teal-700"
+                                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                                isAttendee ? "bg-[#0D9488]" : "bg-emerald-400"
+                              }`}
+                            />
                             Live Demo · Auto-Flow
                           </span>
                         )}
@@ -272,28 +353,42 @@ function EventsPage() {
 
                     <div>
                       <h2 className="text-lg font-semibold leading-snug">{ev.title}</h2>
-                      <p className="text-xs text-zinc-400 mt-0.5">{ev.venue}</p>
+                      <p
+                        className={`text-xs mt-0.5 ${
+                          isAttendee ? "text-[#475569]" : "text-zinc-400"
+                        }`}
+                      >
+                        {ev.venue}
+                      </p>
                     </div>
 
-                    <div className="text-xs font-mono text-zinc-500">
+                    <div
+                      className={`text-xs font-mono ${
+                        isAttendee ? "text-[#475569]" : "text-zinc-500"
+                      }`}
+                    >
                       {new Date(ev.start_time).toLocaleString()} • ~{ev.expected_attendance} attendees
                     </div>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="relative z-10 space-y-2">
                     <div className="flex gap-2">
                       <a
                         href={targetHref}
-                        className="flex-1 inline-flex items-center justify-center gap-2 bg-[#0D0D0F] hover:bg-[#1E1E24] border border-[#26262B] text-sm font-medium py-2 rounded-lg transition"
+                        className={`flex-1 inline-flex items-center justify-center gap-2 border text-sm font-medium py-2 rounded-lg transition ${
+                          isAttendee
+                            ? "bg-[#0D9488] hover:bg-[#059669] border-[#0D9488] text-white"
+                            : "bg-[#0D0D0F] hover:bg-[#1E1E24] border-[#26262B] text-white"
+                        }`}
                       >
                         {isAttendee ? (
                           ev.status === "ended" ? (
                             <>
-                              <CheckCircle2 className="w-4 h-4 text-emerald-400" /> View Event Recap
+                              <CheckCircle2 className="w-4 h-4" /> View Event Recap
                             </>
                           ) : (
                             <>
-                              <Compass className="w-4 h-4 text-emerald-400" /> Open Live Companion
+                              <Compass className="w-4 h-4" /> Open Live Companion
                             </>
                           )
                         ) : ev.status === "ended" ? (
@@ -332,13 +427,14 @@ function EventsPage() {
                     {isAttendee && ev.status === "ended" && (
                       <a
                         href={`/events/${ev.id}/report`}
-                        className="w-full inline-flex items-center justify-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
+                        className="w-full inline-flex items-center justify-center gap-1.5 text-xs text-[#475569] hover:text-[#0F172A] transition"
                       >
-                        <FileBarChart className="w-3.5 h-3.5 text-[#8B5CF6]" /> Full Event Report
+                        <FileBarChart className="w-3.5 h-3.5 text-[#0D9488]" /> Full Event Report
                       </a>
                     )}
                   </div>
-                </div>
+                  </SpotlightCard>
+                </motion.div>
               );
             })}
           </div>

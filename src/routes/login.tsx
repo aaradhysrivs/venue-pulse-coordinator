@@ -9,6 +9,7 @@ import {
   Shield,
   Users,
 } from "lucide-react";
+import { SpotlightCard } from "@/components/fx/SpotlightCard";
 import { signOutFromSupabase } from "@/lib/auth";
 import { supabase } from "../lib/supabase";
 
@@ -343,8 +344,9 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
   };
 
   return (
-    <div className="min-h-screen bg-[#0D0D0F] text-white flex items-center justify-center p-4 py-8">
-      <div className="w-full max-w-md bg-[#141417] border border-[#26262B] rounded-xl p-6 space-y-5">
+    <div className="min-h-screen bg-transparent text-white flex items-center justify-center p-4 py-8">
+      <SpotlightCard className="w-full max-w-md bg-[#12131A]/75 border border-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-2xl shadow-black/40">
+        <div className="relative z-10 space-y-5">
         <div className="space-y-2">
           <p className="text-xs font-mono tracking-widest text-[#8B5CF6] uppercase">
             CrowdPulse // Live Ops
@@ -741,7 +743,8 @@ function AuthPage({ mode = "login" }: { mode?: "login" | "signup" }) {
             {authMode === "login" ? "Sign Up" : "Login"}
           </button>
         </p>
-      </div>
+        </div>
+      </SpotlightCard>
     </div>
   );
 }

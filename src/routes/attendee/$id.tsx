@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,17 +10,20 @@ import {
   FileBarChart,
   Megaphone,
   Radio,
-  Sparkles,
   Star,
   Ticket,
   X,
   Zap,
 } from "lucide-react";
 import { AuthControls } from "@/components/AuthControls";
+import { CrowdFlowMap } from "@/components/fx/CrowdFlowMap";
+import { HoloVoucherCard } from "@/components/fx/HoloVoucherCard";
+import { LiveVibeStream } from "@/components/fx/LiveVibeStream";
+import { RollingNumber } from "@/components/fx/RollingNumber";
+import { SmartMoveCard } from "@/components/fx/SmartMoveCard";
 import {
-  REPORT_TYPE_META,
-  SEVERITY_META,
   makeVoucherClaimCode,
+  type AnnouncementSeverity,
   type CrowdReportType,
   type EventAnnouncement,
   type EventFeedback,
@@ -27,6 +31,7 @@ import {
   type SavedZone,
   type VoucherClaim,
 } from "@/lib/crowdTypes";
+import { playVoucherChime } from "@/lib/soundFx";
 import { supabase } from "../../lib/supabase";
 
 interface EventInfo {
@@ -71,6 +76,49 @@ const PULSE_TYPES: CrowdReportType[] = [
   "gate_issue",
 ];
 
+const LIGHT_PULSE_META: Record<CrowdReportType, { label: string; badge: string }> = {
+  queue_packed: {
+    label: "Queue is packed",
+    badge: "border-red-200 bg-red-50/90 text-red-700 hover:bg-red-100",
+  },
+  needs_water_ac: {
+    label: "Needs water / AC",
+    badge: "border-amber-200 bg-amber-50/90 text-amber-800 hover:bg-amber-100",
+  },
+  moving_fast: {
+    label: "Moving fast",
+    badge: "border-emerald-200 bg-emerald-50/90 text-emerald-700 hover:bg-emerald-100",
+  },
+  gate_issue: {
+    label: "Gate issue",
+    badge: "border-rose-200 bg-rose-50/90 text-rose-700 hover:bg-rose-100",
+  },
+};
+
+const LIGHT_SEVERITY_META: Record<
+  AnnouncementSeverity,
+  { label: string; card: string; badge: string; icon: string }
+> = {
+  info: {
+    label: "Info (Mandatory)",
+    card: "border-teal-200/90 bg-teal-50/90 backdrop-blur-xl",
+    badge: "border-teal-300 bg-white text-teal-800",
+    icon: "text-[#0D9488]",
+  },
+  warning: {
+    label: "Warning",
+    card: "border-amber-200/90 bg-amber-50/90 backdrop-blur-xl",
+    badge: "border-amber-300 bg-white text-amber-800",
+    icon: "text-amber-600",
+  },
+  urgent: {
+    label: "Urgent",
+    card: "border-red-200/90 bg-red-50/90 backdrop-blur-xl",
+    badge: "border-red-300 bg-white text-red-700",
+    icon: "text-red-600",
+  },
+};
+
 export const Route = createFileRoute("/attendee/$id")({
   component: () => {
     const { id } = Route.useParams();
@@ -83,7 +131,7 @@ function zoneCrowdInfo(stress: number) {
     return {
       statusLabel: "Busy",
       waitEstimate: "~12–20 min (est.)",
-      badge: "border-red-500/30 bg-red-500/15 text-red-400",
+      badge: "border-red-200 bg-red-50 text-red-700",
       bar: "bg-red-500",
     };
   }
@@ -91,14 +139,14 @@ function zoneCrowdInfo(stress: number) {
     return {
       statusLabel: "Moderate queue",
       waitEstimate: "~5–10 min (est.)",
-      badge: "border-amber-500/30 bg-amber-500/15 text-amber-400",
+      badge: "border-amber-200 bg-amber-50 text-amber-800",
       bar: "bg-amber-500",
     };
   }
   return {
     statusLabel: "Walk right in",
     waitEstimate: "~1–3 min (est.)",
-    badge: "border-emerald-500/30 bg-emerald-500/15 text-emerald-400",
+    badge: "border-emerald-200 bg-emerald-50 text-emerald-700",
     bar: "bg-emerald-500",
   };
 }
@@ -549,6 +597,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
         }
         return next;
       });
+      playVoucherChime();
       return;
     }
 
@@ -567,6 +616,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
     }
 
     setClaimedCodes((prev) => ({ ...prev, [logId]: code }));
+    playVoucherChime();
   };
 
   const submitPulseReport = async (
@@ -695,20 +745,20 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#0D0D0F] text-white p-6 flex items-center justify-center">
-        <p className="text-sm font-mono text-zinc-400">Loading your event pass...</p>
+      <div className="min-h-screen bg-transparent text-[#0F172A] p-6 flex items-center justify-center">
+        <p className="text-sm font-mono text-[#475569]">Loading your event pass...</p>
       </div>
     );
   }
 
   if (!event) {
     return (
-      <div className="min-h-screen bg-[#0D0D0F] text-white p-6 flex flex-col items-center justify-center gap-4">
+      <div className="min-h-screen bg-transparent text-[#0F172A] p-6 flex flex-col items-center justify-center gap-4">
         <p className="text-lg font-semibold">Event pass not found</p>
-        {errorMsg && <p className="text-xs text-red-400">{errorMsg}</p>}
+        {errorMsg && <p className="text-xs text-red-600">{errorMsg}</p>}
         <a
           href="/events"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#8B5CF6] text-sm font-medium"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0D9488] hover:bg-[#059669] text-white text-sm font-medium transition"
         >
           <ArrowLeft className="w-4 h-4" /> Back to Events
         </a>
@@ -717,30 +767,39 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
   }
 
   return (
-    <div className="min-h-screen bg-[#0D0D0F] text-white p-4 sm:p-6 md:p-8">
+    <div
+      className={`min-h-screen bg-transparent text-[#0F172A] p-4 sm:p-6 md:p-8 ${
+        event.status !== "ended" ? "pb-24" : ""
+      }`}
+    >
       <div className="max-w-3xl mx-auto space-y-5">
         {/* Top Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <a
             href="/events"
-            className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] hover:text-[#0F172A] transition"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Events
           </a>
           <AuthControls />
         </div>
 
-        {/* Digital Attendee Pass Header */}
-        <header className="bg-[#141417] border border-[#26262B] rounded-xl p-5 space-y-4">
+        {/* Digital Attendee Pass Header (Sunlit Festival Glass) */}
+        <motion.header
+          initial={{ opacity: 1, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: "easeOut" }}
+          className="border border-white/80 bg-white/75 backdrop-blur-xl rounded-2xl p-5 space-y-4 shadow-lg shadow-slate-200/50"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`inline-flex items-center gap-1.5 text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border ${
                   event.status === "live"
-                    ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-400"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
                     : event.status === "upcoming"
-                      ? "border-amber-500/30 bg-amber-500/15 text-amber-400"
-                      : "border-zinc-500/30 bg-zinc-500/15 text-zinc-300"
+                      ? "border-amber-200 bg-amber-50 text-amber-800"
+                      : "border-slate-200 bg-slate-100 text-slate-600"
                 }`}
               >
                 {event.status === "live" && <Radio className="w-3 h-3 animate-pulse" />}
@@ -749,96 +808,105 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-mono ${
                   liveSync
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                    : "border-[#26262B] bg-[#0D0D0F] text-zinc-400"
+                    ? "border-teal-200 bg-teal-50 text-teal-700"
+                    : "border-slate-200 bg-white text-[#475569]"
                 }`}
               >
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
-                    liveSync ? "bg-emerald-400" : "bg-zinc-500"
+                    liveSync ? "bg-[#0D9488] animate-pulse" : "bg-slate-400"
                   }`}
                 />
                 {liveSync ? "Realtime Live" : "Connecting"}
               </span>
             </div>
 
-            <span className="px-2.5 py-0.5 rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[10px] font-mono uppercase text-[#C4B5FD]">
+            <span className="px-2.5 py-0.5 rounded-full border border-teal-200 bg-teal-50 text-[10px] font-mono uppercase text-teal-700">
               {attendee.roleLabel}
             </span>
           </div>
 
           <div className="space-y-1">
-            <p className="text-[11px] font-mono uppercase tracking-widest text-[#8B5CF6]">
+            <p className="text-[11px] font-mono uppercase tracking-widest text-[#0D9488]">
               CrowdPulse // Digital Attendee Pass
             </p>
-            <h1 className="text-2xl font-semibold tracking-tight">{event.title}</h1>
-            <p className="text-xs text-zinc-400">{event.venue}</p>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0F172A]">
+              {event.title}
+            </h1>
+            <p className="text-xs text-[#475569]">{event.venue}</p>
           </div>
 
-          <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="rounded-xl border border-slate-200/80 bg-white/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div>
-              <p className="text-[10px] font-mono uppercase text-zinc-500">Pass Holder</p>
-              <p className="font-medium text-white">{attendee.fullName}</p>
+              <p className="text-[10px] font-mono uppercase text-[#475569]">Pass Holder</p>
+              <p className="font-semibold text-[#0F172A]">{attendee.fullName}</p>
             </div>
             {attendee.organization && (
               <div className="text-right">
-                <p className="text-[10px] font-mono uppercase text-zinc-500">Affiliated With</p>
-                <p className="text-zinc-300">{attendee.organization}</p>
+                <p className="text-[10px] font-mono uppercase text-[#475569]">Affiliated With</p>
+                <p className="text-[#0F172A] font-medium">{attendee.organization}</p>
               </div>
             )}
           </div>
-        </header>
+        </motion.header>
 
         {/* #10 Live Organizer Broadcast Banners */}
-        {visibleAnnouncements.length > 0 && (
-          <div className="space-y-2">
-            {visibleAnnouncements.map((item) => {
-              const isMandatory = item.severity === "info";
-              const meta = SEVERITY_META[item.severity] ?? SEVERITY_META.info;
-              return (
-                <div
-                  key={item.id}
-                  className={`rounded-xl border p-3.5 flex items-start justify-between gap-3 ${meta.card}`}
-                >
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <Megaphone className="w-4 h-4 shrink-0 mt-0.5 text-white" />
-                    <div className="space-y-1 min-w-0">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded border text-[10px] font-mono uppercase ${meta.badge}`}
-                      >
-                        {isMandatory ? "Info · Mandatory" : `${meta.label} Broadcast`}
-                      </span>
-                      <p className="text-sm text-white">{item.message}</p>
+        <AnimatePresence initial={false}>
+          {visibleAnnouncements.length > 0 && (
+            <div className="space-y-2">
+              {visibleAnnouncements.map((item) => {
+                const isMandatory = item.severity === "info";
+                const meta = LIGHT_SEVERITY_META[item.severity] ?? LIGHT_SEVERITY_META.info;
+                return (
+                  <motion.div
+                    key={item.id}
+                    layout
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.25 }}
+                    className={`rounded-2xl border p-3.5 flex items-start justify-between gap-3 shadow-sm ${meta.card}`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Megaphone className={`w-4 h-4 shrink-0 mt-0.5 ${meta.icon}`} />
+                      <div className="space-y-1 min-w-0">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded border text-[10px] font-mono uppercase ${meta.badge}`}
+                        >
+                          {isMandatory ? "Info · Mandatory" : `${meta.label} Broadcast`}
+                        </span>
+                        <p className="text-sm text-[#0F172A] font-medium">{item.message}</p>
+                      </div>
                     </div>
-                  </div>
-                  {isMandatory ? (
-                    <span className="shrink-0 px-2 py-0.5 rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[10px] font-mono uppercase text-[#C4B5FD]">
-                      Mandatory
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label="Dismiss announcement"
-                      onClick={() =>
-                        setDismissedAnnouncementIds((prev) =>
-                          prev.includes(item.id) ? prev : [...prev, item.id],
-                        )
-                      }
-                      className="p-1 rounded hover:bg-white/10 text-zinc-300 hover:text-white shrink-0"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                    {isMandatory ? (
+                      <span className="shrink-0 px-2 py-0.5 rounded-full border border-teal-300 bg-white text-[10px] font-mono uppercase text-teal-700">
+                        Mandatory
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="Dismiss announcement"
+                        onClick={() =>
+                          setDismissedAnnouncementIds((prev) =>
+                            prev.includes(item.id) ? prev : [...prev, item.id],
+                          )
+                        }
+                        className="p-1 rounded hover:bg-black/5 text-[#475569] hover:text-[#0F172A] shrink-0"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </motion.div>
+                );
+              })}
+            </div>
+          )}
+        </AnimatePresence>
 
         {!currentUserId && (
-          <p className="text-[11px] text-zinc-400 text-center">
+          <p className="text-[11px] text-[#475569] text-center">
             Viewing as guest —{" "}
-            <a href="/login" className="text-[#8B5CF6] hover:underline font-medium">
+            <a href="/login" className="text-[#0D9488] hover:underline font-medium">
               Login to sync across devices
             </a>{" "}
             and send pulse checks or event feedback.
@@ -846,58 +914,97 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
         )}
 
         {errorMsg && (
-          <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+          <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50/90 p-3 text-xs text-red-700 backdrop-blur-md">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{errorMsg}</span>
           </div>
         )}
 
-        {actionMsg && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 p-3 text-xs text-zinc-100">
-            <span>{actionMsg}</span>
-            {!currentUserId && (
-              <a
-                href="/login"
-                className="shrink-0 px-2.5 py-1 rounded bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-medium"
-              >
-                Login
-              </a>
-            )}
-          </div>
+        <AnimatePresence initial={false}>
+          {actionMsg && (
+            <motion.div
+              key={actionMsg}
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+              className="flex items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50/90 p-3 text-xs text-teal-900 backdrop-blur-md"
+            >
+              <span>{actionMsg}</span>
+              {!currentUserId && (
+                <a
+                  href="/login"
+                  className="shrink-0 px-2.5 py-1 rounded-md bg-[#0D9488] hover:bg-[#059669] text-white font-medium"
+                >
+                  Login
+                </a>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Smart Move Hero Spotlight Card */}
+        {event.status !== "ended" && calmestZone && (
+          <SmartMoveCard
+            calmestZoneName={calmestZone.name}
+            calmestStress={calmestZone.stress_index}
+            busiestZoneName={busiestZone?.name}
+            hasVoucher={vouchers.length > 0}
+            onJumpToZone={() => {
+              const el = document.getElementById(`att-zone-${calmestZone.id}`);
+              el?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }}
+          />
+        )}
+
+        {/* Compact Read-Only Live Radar Preview */}
+        {zones.length > 0 && event.status !== "ended" && (
+          <CrowdFlowMap zones={zones} mode="attendee" />
         )}
 
         {/* Ended Event Recap + #9 Post-Event Feedback */}
         {event.status === "ended" && (
-          <section className="bg-[#141417] border border-emerald-500/30 rounded-xl p-5 space-y-5">
+          <motion.section
+            initial={{ opacity: 1, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3 }}
+            className="bg-white/80 border border-emerald-200/90 backdrop-blur-xl rounded-2xl p-5 space-y-5 shadow-lg shadow-slate-200/50"
+          >
             <div className="space-y-3">
-              <div className="flex items-center gap-2 text-xs font-mono uppercase text-emerald-400">
+              <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#059669]">
                 <CheckCircle2 className="w-4 h-4" /> Thanks for attending!
               </div>
-              <p className="text-sm text-zinc-200 leading-relaxed">
+              <p className="text-sm text-[#475569] leading-relaxed">
                 {event.title} has wrapped up. Here is a quick snapshot from your companion pass.
               </p>
               <div className="grid grid-cols-3 gap-2.5">
-                <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
-                  <p className="text-[10px] font-mono uppercase text-zinc-400">Zones Tracked</p>
-                  <p className="text-xl font-semibold mt-1">{zones.length}</p>
+                <div className="rounded-xl border border-slate-200 bg-white/80 p-3">
+                  <p className="text-[10px] font-mono uppercase text-[#475569]">Zones Tracked</p>
+                  <p className="text-xl font-semibold text-[#0F172A] mt-1">
+                    <RollingNumber value={zones.length} />
+                  </p>
                 </div>
-                <div className="rounded-lg border border-blue-500/30 bg-blue-500/10 p-3">
-                  <p className="text-[10px] font-mono uppercase text-blue-300">Vouchers</p>
-                  <p className="text-xl font-semibold mt-1 text-blue-400">{vouchers.length}</p>
+                <div className="rounded-xl border border-blue-200 bg-blue-50/90 p-3">
+                  <p className="text-[10px] font-mono uppercase text-blue-700">Vouchers</p>
+                  <p className="text-xl font-semibold mt-1 text-blue-700">
+                    <RollingNumber value={vouchers.length} />
+                  </p>
                 </div>
-                <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3">
-                  <p className="text-[10px] font-mono uppercase text-zinc-400">Saved Spots</p>
-                  <p className="text-xl font-semibold mt-1 text-[#C4B5FD]">{savedZones.length}</p>
+                <div className="rounded-xl border border-teal-200 bg-teal-50/90 p-3">
+                  <p className="text-[10px] font-mono uppercase text-teal-700">Saved Spots</p>
+                  <p className="text-xl font-semibold mt-1 text-teal-700">
+                    <RollingNumber value={savedZones.length} />
+                  </p>
                 </div>
               </div>
               {savedZones.length > 0 && (
                 <div className="space-y-1.5">
-                  <p className="text-[11px] font-mono uppercase text-zinc-400">Your Saved Spots</p>
+                  <p className="text-[11px] font-mono uppercase text-[#475569]">Your Saved Spots</p>
                   <div className="flex flex-wrap gap-1.5">
                     {savedZones.map((z) => (
                       <span
                         key={z.id}
-                        className="px-2.5 py-1 rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-xs text-white"
+                        className="px-2.5 py-1 rounded-full border border-teal-200 bg-teal-50 text-xs font-medium text-teal-800"
                       >
                         {z.name}
                       </span>
@@ -908,17 +1015,17 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
             </div>
 
             {/* #9 Star Rating & Feedback */}
-            <div className="border-t border-[#26262B] pt-4 space-y-3">
-              <h2 className="text-sm font-mono uppercase tracking-wider text-zinc-200 flex items-center gap-2">
-                <Star className="w-4 h-4 text-amber-400" /> Rate Your Experience
+            <div className="border-t border-slate-200/80 pt-4 space-y-3">
+              <h2 className="text-sm font-mono uppercase tracking-wider text-[#0F172A] flex items-center gap-2">
+                <Star className="w-4 h-4 text-amber-500" /> Rate Your Experience
               </h2>
 
               {!currentUserId ? (
-                <div className="rounded-lg border border-[#26262B] bg-[#0D0D0F] p-3 flex items-center justify-between gap-2 text-xs text-zinc-300">
+                <div className="rounded-xl border border-slate-200 bg-white/80 p-3 flex items-center justify-between gap-2 text-xs text-[#475569]">
                   <span>Login to submit your star rating and comment.</span>
                   <a
                     href="/login"
-                    className="px-3 py-1 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-medium shrink-0"
+                    className="px-3 py-1 rounded-md bg-[#0D9488] hover:bg-[#059669] text-white font-medium shrink-0"
                   >
                     Login
                   </a>
@@ -929,24 +1036,23 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                     {[1, 2, 3, 4, 5].map((value) => {
                       const active = value <= feedbackRating;
                       return (
-                        <button
+                        <motion.button
                           key={value}
                           type="button"
+                          whileTap={{ scale: 0.9 }}
                           onClick={() => setFeedbackRating(value)}
                           aria-label={`Rate ${value} star${value === 1 ? "" : "s"}`}
-                          className="p-1 rounded hover:bg-[#0D0D0F] transition"
+                          className="p-1 rounded-lg hover:bg-slate-100 transition"
                         >
                           <Star
-                            className={`w-6 h-6 ${
-                              active ? "text-amber-400" : "text-zinc-600"
-                            }`}
+                            className={`w-6 h-6 ${active ? "text-amber-500" : "text-slate-300"}`}
                             fill={active ? "currentColor" : "none"}
                           />
-                        </button>
+                        </motion.button>
                       );
                     })}
                     {feedbackRating > 0 && (
-                      <span className="ml-2 text-xs font-mono text-zinc-300">
+                      <span className="ml-2 text-xs font-mono text-[#475569]">
                         {feedbackRating} / 5
                       </span>
                     )}
@@ -957,23 +1063,24 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                     value={feedbackComment}
                     onChange={(e) => setFeedbackComment(e.target.value)}
                     placeholder="Share what went smoothly or what could be improved..."
-                    className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                    className="w-full bg-white/80 border border-slate-200 rounded-xl px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#475569]/70 focus:outline-none focus:border-[#0D9488]"
                   />
 
                   <div className="flex flex-wrap items-center gap-3">
-                    <button
+                    <motion.button
                       type="submit"
+                      whileTap={{ scale: 0.96 }}
                       disabled={feedbackSaving || feedbackRating < 1}
-                      className="px-4 py-2 rounded-lg bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-50 text-xs font-medium transition"
+                      className="px-4 py-2 rounded-lg bg-[#0D9488] hover:bg-[#059669] text-white disabled:opacity-50 text-xs font-medium transition"
                     >
                       {feedbackSaving
                         ? "Saving..."
                         : hasExistingFeedback
                           ? "Save"
                           : "Save Comment"}
-                    </button>
+                    </motion.button>
                     {feedbackStatus && (
-                      <span className="text-xs text-emerald-400">{feedbackStatus}</span>
+                      <span className="text-xs font-medium text-[#059669]">{feedbackStatus}</span>
                     )}
                   </div>
                 </form>
@@ -982,88 +1089,50 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
 
             <a
               href={`/events/${event.id}/report`}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#26262B] bg-[#0D0D0F] hover:border-[#8B5CF6] text-xs font-medium text-zinc-100 transition"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 bg-white/80 hover:border-teal-400 text-xs font-medium text-[#0F172A] transition"
             >
-              <FileBarChart className="w-4 h-4 text-[#8B5CF6]" /> View Full Event Report
+              <FileBarChart className="w-4 h-4 text-[#0D9488]" /> View Full Event Report
             </a>
-          </section>
+          </motion.section>
         )}
 
-        {/* Beat-the-Rush Suggestion Card */}
-        {event.status !== "ended" && calmestZone && busiestZone && (
-          <section className="rounded-xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 p-4 flex items-start gap-3">
-            <Sparkles className="w-5 h-5 text-[#C4B5FD] shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="text-xs font-mono uppercase text-[#C4B5FD]">Beat the Rush Tip</p>
-              <p className="text-sm text-white">
-                <strong>{busiestZone.name}</strong> is crowded right now (stress{" "}
-                {busiestZone.stress_index}) — try <strong>{calmestZone.name}</strong>{" "}
-                {vouchers.length > 0
-                  ? "or claim a live voucher below."
-                  : "for a faster experience."}
-              </p>
-            </div>
-          </section>
-        )}
-
-        {/* Voucher Wallet (Blue Palette) */}
-        <section className="bg-[#141417] border border-blue-500/30 rounded-xl p-5 space-y-3">
+        {/* Holographic 3D-Tilt Voucher Wallet (Blue Theme + Slide-to-Claim) */}
+        <section className="bg-white/75 border border-blue-200/80 backdrop-blur-xl rounded-2xl p-5 space-y-3 shadow-lg shadow-blue-100/50">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-mono uppercase tracking-wider text-blue-300 flex items-center gap-2">
-              <Ticket className="w-4 h-4 text-blue-400" /> Voucher Wallet
+            <h2 className="text-sm font-mono uppercase tracking-wider text-blue-800 flex items-center gap-2">
+              <Ticket className="w-4 h-4 text-blue-600" /> Voucher Wallet
             </h2>
-            <span className="text-xs font-mono text-zinc-500">{vouchers.length} issued</span>
+            <span className="text-xs font-mono text-[#475569]">{vouchers.length} issued</span>
           </div>
 
           {vouchers.length === 0 ? (
-            <p className="text-xs text-zinc-500 py-3">
+            <p className="text-xs text-[#475569] py-3">
               No vouchers active yet. New offers appear here live the moment organizers release them.
             </p>
           ) : (
-            <div className="space-y-2.5">
-              {vouchers.map((voucher) => {
-                const claimedCode = claimedCodes[voucher.id];
-                const originZone = voucher.zone_id ? zoneNames.get(voucher.zone_id) : undefined;
-                return (
-                  <div
+            <div className="space-y-3">
+              <AnimatePresence initial={false}>
+                {vouchers.map((voucher) => (
+                  <motion.div
                     key={voucher.id}
-                    className="rounded-lg border border-blue-500/30 bg-blue-500/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    layout
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -10 }}
+                    transition={{ duration: 0.25 }}
                   >
-                    <div className="space-y-1 min-w-0">
-                      <p className="text-xs font-mono uppercase text-blue-300">
-                        Voucher Offer{originZone ? ` · ${originZone}` : ""}
-                      </p>
-                      <p className="text-xs text-zinc-200">
-                        {voucher.details ?? "Fast-track venue offer available now."}
-                      </p>
-                      <p className="text-[10px] font-mono text-zinc-400">
-                        Issued {new Date(voucher.created_at).toLocaleTimeString()}
-                      </p>
-                    </div>
-
-                    {claimedCode ? (
-                      <div className="shrink-0 rounded-lg border border-blue-500/40 bg-[#0D0D0F] px-3 py-2 text-center">
-                        <p className="text-[9px] font-mono uppercase text-blue-300">
-                          Claimed Pass
-                        </p>
-                        <p className="text-sm font-mono font-bold tracking-widest text-white">
-                          {claimedCode}
-                        </p>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={claimingId === voucher.id}
-                        onClick={() => handleClaimVoucher(voucher.id)}
-                        className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 border border-blue-400/30 disabled:opacity-60 text-white text-xs font-semibold transition"
-                      >
-                        <Ticket className="w-3.5 h-3.5" />
-                        {claimingId === voucher.id ? "Claiming..." : "Claim Pass"}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+                    <HoloVoucherCard
+                      id={voucher.id}
+                      originZone={voucher.zone_id ? zoneNames.get(voucher.zone_id) : undefined}
+                      details={voucher.details}
+                      createdAt={voucher.created_at}
+                      claimedCode={claimedCodes[voucher.id]}
+                      claiming={claimingId === voucher.id}
+                      onClaim={() => void handleClaimVoucher(voucher.id)}
+                    />
+                  </motion.div>
+                ))}
+              </AnimatePresence>
             </div>
           )}
         </section>
@@ -1071,17 +1140,17 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
         {/* "Go Here Now" Smart Zone Recommendations + #8 Pulse Check Reporting */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-mono uppercase tracking-wider text-zinc-200 flex items-center gap-2">
-              <Compass className="w-4 h-4 text-emerald-400" /> Go Here Now
+            <h2 className="text-sm font-mono uppercase tracking-wider text-[#0F172A] flex items-center gap-2">
+              <Compass className="w-4 h-4 text-[#0D9488]" /> Go Here Now
             </h2>
-            <div className="inline-flex rounded-lg border border-[#26262B] bg-[#141417] p-0.5">
+            <div className="inline-flex rounded-lg border border-white/80 bg-white/75 backdrop-blur-xl p-0.5 shadow-sm">
               <button
                 type="button"
                 onClick={() => setZoneFilter("all")}
                 className={`px-2.5 py-1 rounded-md text-xs font-mono transition ${
                   zoneFilter === "all"
-                    ? "bg-[#8B5CF6] text-white"
-                    : "text-zinc-400 hover:text-white"
+                    ? "bg-[#0D9488] text-white"
+                    : "text-[#475569] hover:text-[#0F172A]"
                 }`}
               >
                 All Zones ({zones.length})
@@ -1091,8 +1160,8 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                 onClick={() => setZoneFilter("saved")}
                 className={`px-2.5 py-1 rounded-md text-xs font-mono transition ${
                   zoneFilter === "saved"
-                    ? "bg-[#8B5CF6] text-white"
-                    : "text-zinc-400 hover:text-white"
+                    ? "bg-[#0D9488] text-white"
+                    : "text-[#475569] hover:text-[#0F172A]"
                 }`}
               >
                 Saved ({savedZoneIds.length})
@@ -1101,7 +1170,7 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
           </div>
 
           {visibleZones.length === 0 ? (
-            <div className="bg-[#141417] border border-[#26262B] rounded-xl p-6 text-center text-xs text-zinc-400">
+            <div className="bg-white/75 border border-white/80 backdrop-blur-xl rounded-2xl p-6 text-center text-xs text-[#475569] shadow-sm">
               {zoneFilter === "saved"
                 ? "No saved spots yet. Tap the bookmark icon on any zone to pin it here."
                 : "No zones published for this event yet."}
@@ -1121,48 +1190,54 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                 );
 
                 return (
-                  <div
+                  <motion.div
                     key={zone.id}
-                    className={`bg-[#141417] border rounded-xl p-4 space-y-3 ${
-                      isFastest ? "border-emerald-500/40" : "border-[#26262B]"
+                    id={`att-zone-${zone.id}`}
+                    layout
+                    transition={{ type: "spring", stiffness: 280, damping: 30 }}
+                    className={`bg-white/75 backdrop-blur-xl border rounded-2xl p-4 space-y-3 shadow-lg shadow-slate-200/40 ${
+                      isFastest ? "border-emerald-300 ring-1 ring-emerald-200/80" : "border-white/80"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[10px] font-mono uppercase text-zinc-500">
+                          <span className="text-[10px] font-mono uppercase text-[#475569]">
                             {zone.zone_type}
                           </span>
                           {isFastest && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 text-[10px] font-mono uppercase text-emerald-400">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-200 bg-emerald-50 text-[10px] font-mono uppercase text-emerald-700">
                               <Zap className="w-2.5 h-2.5" /> Fastest Right Now
                             </span>
                           )}
                         </div>
-                        <h3 className="text-base font-semibold text-white truncate">
+                        <h3 className="text-base font-semibold text-[#0F172A] truncate">
                           {zone.name}
                         </h3>
                       </div>
 
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={{ scale: 0.9 }}
                         onClick={() => toggleSavedZone(zone.id)}
                         aria-label={isSaved ? `Remove ${zone.name} from saved` : `Save ${zone.name}`}
                         aria-pressed={isSaved}
                         className={`p-2 rounded-lg border transition shrink-0 ${
                           isSaved
-                            ? "border-[#8B5CF6]/50 bg-[#8B5CF6]/15 text-[#C4B5FD]"
-                            : "border-[#26262B] bg-[#0D0D0F] text-zinc-400 hover:text-white"
+                            ? "border-teal-300 bg-teal-50 text-[#0D9488]"
+                            : "border-slate-200 bg-white/80 text-[#475569] hover:text-[#0F172A]"
                         }`}
                       >
                         <Bookmark className="w-4 h-4" fill={isSaved ? "currentColor" : "none"} />
-                      </button>
+                      </motion.button>
                     </div>
 
-                    <div className="h-1.5 rounded-full bg-[#0D0D0F] overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-700 ${crowd.bar}`}
-                        style={{ width: `${Math.min(100, Math.max(0, zone.stress_index))}%` }}
+                    <div className="h-2 rounded-full bg-slate-200/80 overflow-hidden">
+                      <motion.div
+                        className={`h-full transition-colors duration-500 ${crowd.bar}`}
+                        initial={false}
+                        animate={{ width: `${Math.min(100, Math.max(0, zone.stress_index))}%` }}
+                        transition={{ type: "spring", stiffness: 120, damping: 22 }}
                       />
                     </div>
 
@@ -1172,17 +1247,22 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                       >
                         {crowd.statusLabel}
                       </span>
-                      <span className="font-mono text-zinc-300">{crowd.waitEstimate}</span>
+                      <span className="font-mono text-[#0F172A] font-medium inline-flex items-center gap-2">
+                        <span>{crowd.waitEstimate}</span>
+                        <span className="text-[#475569]">
+                          · <RollingNumber value={zone.stress_index} suffix="%" />
+                        </span>
+                      </span>
                     </div>
 
                     {event.status !== "ended" && (
-                      <div className="pt-2 border-t border-[#26262B] space-y-2.5">
+                      <div className="pt-2.5 border-t border-slate-200/70 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] font-mono uppercase text-zinc-500">
-                            Pulse Check · Tag: {REPORT_TYPE_META[selectedType].label}
+                          <span className="text-[10px] font-mono uppercase text-[#475569]">
+                            Pulse Check · Tag: {LIGHT_PULSE_META[selectedType].label}
                           </span>
                           {cooldownLeft > 0 && (
-                            <span className="text-[10px] font-mono text-amber-300">
+                            <span className="text-[10px] font-mono text-amber-700 font-medium">
                               Cooldown: {cooldownLeft}s
                             </span>
                           )}
@@ -1190,21 +1270,22 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
 
                         <div className="flex flex-wrap gap-1.5">
                           {PULSE_TYPES.map((type) => {
-                            const meta = REPORT_TYPE_META[type];
+                            const meta = LIGHT_PULSE_META[type];
                             const sending = sendingPulseKey === `${zone.id}:${type}`;
                             const active = selectedType === type;
                             return (
-                              <button
+                              <motion.button
                                 key={type}
                                 type="button"
+                                whileTap={{ scale: 0.96 }}
                                 disabled={cooldownLeft > 0 || sending}
                                 onClick={() => submitPulseReport(zone, type, false)}
                                 className={`px-2.5 py-1 rounded-full border text-[11px] font-medium disabled:opacity-40 disabled:cursor-not-allowed transition ${
-                                  active ? `${meta.badge} ring-1 ring-white/30` : meta.badge
+                                  active ? `${meta.badge} ring-1 ring-[#0F172A]/20` : meta.badge
                                 }`}
                               >
                                 {sending ? "Sending..." : meta.label}
-                              </button>
+                              </motion.button>
                             );
                           })}
                         </div>
@@ -1216,41 +1297,49 @@ function AttendeeCompanionPage({ eventId }: { eventId: string }) {
                             setPulseNotes((prev) => ({ ...prev, [zone.id]: e.target.value }))
                           }
                           placeholder="Add a comment (e.g. near counter 2)..."
-                          className="w-full bg-[#0D0D0F] border border-[#26262B] rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#8B5CF6]"
+                          className="w-full bg-white/80 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-[#0F172A] placeholder:text-[#475569]/70 focus:outline-none focus:border-[#0D9488]"
                         />
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <button
+                          <motion.button
                             type="button"
+                            whileTap={{ scale: 0.96 }}
                             disabled={
                               cooldownLeft > 0 ||
                               !noteValue.trim() ||
                               sendingPulseKey === `${zone.id}:comment`
                             }
                             onClick={() => submitPulseReport(zone, selectedType, true)}
-                            className="px-3.5 py-1.5 rounded-md bg-[#8B5CF6] hover:bg-[#7C3AED] disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white transition"
+                            className="px-3.5 py-1.5 rounded-lg bg-[#0D9488] hover:bg-[#059669] disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white transition"
                           >
                             {sendingPulseKey === `${zone.id}:comment`
                               ? "Saving..."
                               : "Save Comment"}
-                          </button>
+                          </motion.button>
                           {savedNotice && (
-                            <span className="text-[11px] text-emerald-400">{savedNotice}</span>
+                            <span className="text-[11px] font-medium text-[#059669]">
+                              {savedNotice}
+                            </span>
                           )}
                         </div>
                       </div>
                     )}
-                  </div>
+                  </motion.div>
                 );
               })}
             </div>
           )}
 
-          <p className="text-[11px] text-zinc-500 text-center pt-2">
+          <p className="text-[11px] text-[#475569] text-center pt-2">
             Wait times are live estimates derived from zone stress index.
           </p>
         </section>
       </div>
+
+      {/* Ephemeral Live Vibe Reaction Dock */}
+      {event.status !== "ended" && (
+        <LiveVibeStream eventId={eventId} mode="attendee" showDock />
+      )}
     </div>
   );
 }

@@ -4,14 +4,18 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { MotionConfig } from "motion/react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
+import { AmbientWorldProvider, type AppThemeMode } from "../components/fx/AmbientWorld";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { supabase } from "../lib/supabase";
 
 function NotFoundComponent() {
   return (
@@ -81,6 +85,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "theme-color", content: "#09090D" },
       { title: "CrowdPulse // LIVE OPS" },
       { name: "description", content: "Real-time event logistics and crowd-rebalancing command center." },
       { name: "author", content: "CrowdPulse" },
@@ -125,11 +130,86 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+  const [userIsAttendee, setUserIsAttendee] = useState(false);
+  const prevThemeRef = useRef<AppThemeMode | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const checkRole = (metadata: Record<string, unknown> | undefined) =>
+      metadata?.["role"] === "attendee";
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (active) setUserIsAttendee(checkRole(data.session?.user?.user_metadata));
+      })
+      .catch(() => {
+        if (active) setUserIsAttendee(false);
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) setUserIsAttendee(checkRole(session?.user?.user_metadata));
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const theme: AppThemeMode =
+    pathname.startsWith("/attendee") || userIsAttendee ? "attendee" : "organizer";
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const themeColor = theme === "attendee" ? "#F2F8FC" : "#09090D";
+
+    const applyTheme = () => {
+      document.documentElement.setAttribute("data-app-theme", theme);
+      let meta = document.querySelector('meta[name="theme-color"]');
+      if (!meta) {
+        meta = document.createElement("meta");
+        meta.setAttribute("name", "theme-color");
+        document.head.appendChild(meta);
+      }
+      meta.setAttribute("content", themeColor);
+    };
+
+    const prevTheme = prevThemeRef.current;
+    prevThemeRef.current = theme;
+
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+
+    // Only use View Transition on post-mount theme switches (never on ticks/Realtime).
+    if (prevTheme !== null && prevTheme !== theme && !prefersReduced && doc.startViewTransition) {
+      document.documentElement.classList.add("cp-theme-transition");
+      const vt = doc.startViewTransition(applyTheme);
+      void vt.finished.finally(() => {
+        document.documentElement.classList.remove("cp-theme-transition");
+      });
+    } else {
+      applyTheme();
+    }
+  }, [theme]);
 
   return (
     <QueryClientProvider client={queryClient}>
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <Outlet />
+      <MotionConfig reducedMotion="user">
+        <AmbientWorldProvider theme={theme}>
+          {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+          <Outlet />
+        </AmbientWorldProvider>
+      </MotionConfig>
     </QueryClientProvider>
   );
 }

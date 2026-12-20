@@ -192,7 +192,7 @@ function EventReportPage({ eventId }: { eventId: string }) {
   };
 
   return (
-    <div className="min-h-screen bg-[#0D0D0F] text-white p-6 md:p-10 print:h-auto print:min-h-0 print:overflow-visible print:p-4">
+    <div className="min-h-screen bg-transparent text-white p-6 md:p-10 print:bg-white print:text-slate-900 print:h-auto print:min-h-0 print:overflow-visible print:p-4">
       <div className="max-w-5xl mx-auto space-y-6 print:max-w-none print:overflow-visible">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
           <a
