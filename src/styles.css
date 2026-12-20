@@ -288,6 +288,17 @@ html.cp-theme-transition::view-transition-new(root) {
   animation: cp-ring-pulse 2.6s ease-in-out infinite;
 }
 
+.cp-flow-map g:focus,
+.cp-flow-map g:focus-visible,
+.cp-flow-map circle:focus,
+.cp-flow-map circle:focus-visible,
+[data-flow-node]:focus,
+[data-flow-node]:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  -webkit-tap-highlight-color: transparent !important;
+}
+
 /* Holographic voucher claim spark burst */
 @keyframes cp-spark-fly {
   0% {
@@ -337,6 +348,102 @@ html.cp-theme-transition::view-transition-new(root) {
   animation: cp-vibe-float 2.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* Landing page ("Concert Stage at Midnight") effects */
+@keyframes lp-gradient-sweep {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.lp-shimmer-text {
+  background: linear-gradient(110deg, #FFFFFF 15%, #C4B5FD 40%, #38BDF8 62%, #34D399 80%, #FFFFFF 95%);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: lp-gradient-sweep 9s ease-in-out infinite;
+}
+
+.lp-perspective-grid {
+  background-image:
+    linear-gradient(rgba(139, 92, 246, 0.14) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(139, 92, 246, 0.12) 1px, transparent 1px);
+  background-size: 56px 56px;
+  transform: perspective(620px) rotateX(62deg);
+  transform-origin: center top;
+  mask-image: radial-gradient(ellipse 75% 75% at 50% 0%, #000 10%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 75% at 50% 0%, #000 10%, transparent 78%);
+}
+
+@keyframes lp-marquee-scroll {
+  0% { transform: translate3d(0, 0, 0); }
+  100% { transform: translate3d(-50%, 0, 0); }
+}
+
+.lp-marquee-mask {
+  mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+}
+
+.lp-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: lp-marquee-scroll 28s linear infinite;
+}
+
+.lp-marquee-mask:hover .lp-marquee-track {
+  animation-play-state: paused;
+}
+
+@keyframes lp-conic-spin {
+  to { transform: rotate(360deg); }
+}
+
+.lp-conic-ring {
+  position: relative;
+  padding: 2px;
+  border-radius: 0.9rem;
+  overflow: hidden;
+}
+
+.lp-conic-ring::before {
+  content: "";
+  position: absolute;
+  inset: -45%;
+  background: conic-gradient(
+    from 0deg,
+    #8B5CF6,
+    #06B6D4,
+    #10B981,
+    #F97316,
+    #8B5CF6
+  );
+  animation: lp-conic-spin 7s linear infinite;
+}
+
+@keyframes lp-radar-ripple {
+  0% { transform: scale(0.75); opacity: 0.7; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+
+.lp-radar-card:hover .lp-radar-ring {
+  animation: lp-radar-ripple 1.8s ease-out infinite;
+}
+
+.lp-radar-card:hover .lp-radar-ring-delay {
+  animation: lp-radar-ripple 1.8s ease-out 0.6s infinite;
+}
+
+@keyframes lp-local-bubble {
+  0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.8); }
+  20% { opacity: 1; transform: translate3d(0, -14px, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(-6px, -86px, 0) scale(0.92); }
+}
+
+.lp-local-bubble {
+  animation: lp-local-bubble 1.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @utility glass-panel {
   background-color: var(--panel);
   border: 1px solid var(--border);
@@ -368,7 +475,13 @@ html.cp-theme-transition::view-transition-new(root) {
   .cp-shimmer-border,
   .cp-map-pulse,
   .cp-spark::after,
-  .cp-vibe-bubble {
+  .cp-vibe-bubble,
+  .lp-shimmer-text,
+  .lp-marquee-track,
+  .lp-conic-ring::before,
+  .lp-radar-card:hover .lp-radar-ring,
+  .lp-radar-card:hover .lp-radar-ring-delay,
+  .lp-local-bubble {
     animation: none !important;
   }
   .cp-map-particle,

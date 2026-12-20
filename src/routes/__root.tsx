@@ -163,7 +163,9 @@ function RootComponent() {
   }, []);
 
   const theme: AppThemeMode =
-    pathname.startsWith("/attendee") || userIsAttendee ? "attendee" : "organizer";
+    pathname !== "/" && (pathname.startsWith("/attendee") || userIsAttendee)
+      ? "attendee"
+      : "organizer";
 
   useEffect(() => {
     if (typeof document === "undefined") return;

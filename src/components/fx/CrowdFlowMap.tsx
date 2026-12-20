@@ -205,7 +205,7 @@ export function CrowdFlowMap({
       <div className="relative p-2 sm:p-3">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-auto block select-none"
+          className="cp-flow-map w-full h-auto block select-none"
           role="img"
           aria-label="Live crowd flow map across venue zones"
         >
@@ -350,12 +350,17 @@ export function CrowdFlowMap({
             return (
               <g
                 key={zone.id}
+                data-flow-node="true"
                 transform={`translate(${x}, ${y})`}
                 onClick={() => onSelectZone?.(zone.id)}
-                className={onSelectZone ? "cursor-pointer" : ""}
+                className={`${onSelectZone ? "cursor-pointer" : ""} outline-none focus:outline-none focus-visible:outline-none select-none`}
+                style={{ outline: "none", WebkitTapHighlightColor: "transparent" }}
                 role={onSelectZone ? "button" : undefined}
                 tabIndex={onSelectZone ? 0 : undefined}
                 aria-label={`${zone.name}: ${zone.stress_index}% load`}
+                onMouseDown={(e) => {
+                  if (onSelectZone) e.preventDefault();
+                }}
                 onKeyDown={(e) => {
                   if (onSelectZone && (e.key === "Enter" || e.key === " ")) {
                     e.preventDefault();
@@ -370,8 +375,8 @@ export function CrowdFlowMap({
                   stroke={color}
                   strokeWidth="1.5"
                   opacity="0.35"
-                  className="cp-map-pulse"
-                  style={{ animationDuration: pulseDur }}
+                  className="cp-map-pulse outline-none focus:outline-none focus-visible:outline-none"
+                  style={{ animationDuration: pulseDur, outline: "none", WebkitTapHighlightColor: "transparent" }}
                 />
                 {isSelected && (
                   <circle
@@ -381,6 +386,7 @@ export function CrowdFlowMap({
                     strokeWidth="1.5"
                     strokeDasharray="3 3"
                     opacity="0.65"
+                    style={{ outline: "none" }}
                   />
                 )}
                 {/* Node body */}
@@ -389,6 +395,8 @@ export function CrowdFlowMap({
                   fill={isLight ? "#FFFFFF" : "#161722"}
                   stroke={color}
                   strokeWidth="2.5"
+                  className="outline-none focus:outline-none focus-visible:outline-none"
+                  style={{ outline: "none", WebkitTapHighlightColor: "transparent" }}
                   filter={zone.stress_index >= 70 ? "url(#cp-node-glow)" : undefined}
                 />
                 <text
