@@ -1,24 +1,45 @@
-# Venue Pulse Coordinator
+# CrowdPulse
 
-I want to make an MVP designed as a real-time event logistics and crowd rebalancing command center built with black and blue midnight tech UI, Next.js, TypeScript, Tailwind CSS, Framer Motion, and U-site icons.
+**Real-time event crowd-density and wait-time rebalancing dashboard.**
 
-This project was built with [Lovable](https://lovable.dev).
+CrowdPulse is a live-ops platform built for event organizers and venue coordinators to monitor zone occupancy, track wait times, and actively rebalance crowds across large venues before bottlenecks form.
 
-## Build with Lovable
+**Live Demo:** [https://venue-pulse-coordinator.vercel.app/](https://venue-pulse-coordinator.vercel.app/)
 
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/9e1c1677-065f-4648-8390-3e5d8584b33e).
+---
 
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
+## Key Features
 
-## Development
+- **Live Zone Density Monitoring:** Track current occupancy, max capacity, and density percentages across venue zones (e.g., Main Stage, Food Court, Gate A, Restrooms, Merch Booth) in real time.
+- **Wait-Time Tracking & Crowd Trends:** Monitor estimated wait times alongside rising, stable, or falling trend indicators to spot congestion early.
+- **Actionable Rebalancing Recommendations:** Get suggested operational actions—such as redirecting incoming attendees to alternate gates, opening overflow lanes, or sending low-wait alerts to underutilized areas.
+- **Responsive Live-Ops UI:** Smooth transitions and an intuitive dashboard layout designed for quick decision-making during high-pressure live events.
 
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+---
 
-```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
-npm run dev
-```
+## Tech Stack
+
+- **Framework:** Next.js (App Router)
+- **Language:** TypeScript
+- **Styling:** Tailwind CSS
+- **Animations:** Framer Motion
+- **Icons:** Lucide Icons
+- **Backend & Database:** Supabase
+- **Deployment:** Vercel
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js 18+
+- npm / pnpm / yarn
+- A Supabase project (URL and anon key)
+
+### Installation
+
+1. **Clone the repository**
+   ```bash
+   git clone <your-repo-url>
+   cd crowdpulse
